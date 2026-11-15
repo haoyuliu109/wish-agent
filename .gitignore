@@ -24,6 +24,9 @@ test-results/
 playwright-report/
 *.tsbuildinfo
 .tools/
+data/
+*.sqlite
+*.sqlite-*
 
 # Editor directories and files
 .vscode/*

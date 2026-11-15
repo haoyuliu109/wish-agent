@@ -69,3 +69,35 @@ footer { display: flex; justify-content: space-between; padding: 23px 0; border-
   .flow-grid p { font-size: 10px; }
   .future-flow { margin-bottom: 40px; }
 }
+
+.auth-card { background: #fffef9; border: 1px solid #d8dfd1; border-radius: 16px; padding: 26px; }
+.auth-switch { display: inline-flex; margin-bottom: 18px; }
+.auth-card h2 { font-size: 20px; font-weight: 550; margin: 0 0 6px; }
+.form-description, .empty-history { color: #7a8379; font-size: 12px; line-height: 1.8; }
+.credentials, .profile-fields { border: 0; padding: 0; margin: 22px 0; min-width: 0; }
+.credentials { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.credentials label, .profile-grid label { display: block; font-size: 12px; color: #52674f; min-width: 0; }
+.credentials input, .profile-grid textarea { display: block; width: 100%; border: 1px solid #d8dfd1; border-radius: 8px; background: #fbfcf6; padding: 11px 12px; color: #294c3c; font-size: 13px; margin-top: 7px; }
+.credentials input::placeholder, .profile-grid textarea::placeholder { color: #8d9788; }
+.profile-fields legend { font-size: 13px; color: #52674f; padding: 0; margin-bottom: 12px; }
+.profile-fields legend span { font-size: 10px; color: #8a9680; margin-left: 8px; }
+.profile-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 18px; }
+.profile-grid textarea { min-height: 82px; line-height: 1.6; }
+.auth-submit { width: 100%; justify-content: space-between; margin-top: 22px; }
+.error-message { font-size: 12px; color: #a34e35; line-height: 1.8; overflow-wrap: anywhere; }
+.text-button { border: 0; background: none; padding: 4px 0; font-size: 11px; color: #526c4e; }
+.text-button:hover { text-decoration: underline; }
+.text-button:disabled { opacity: .5; }
+.account-nav { display: flex; align-items: center; gap: 16px; }
+.account-name { font-size: 12px; color: #66785b; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.profile-editor { margin-bottom: 24px; }
+.form-actions { display: flex; gap: 20px; align-items: center; }
+.entry-content { min-width: 0; }
+.entry-content time { display: block; color: #8e9a85; font-size: 10px; margin-top: 5px; }
+@media (max-width: 640px) {
+  .auth-card { padding: 20px; }
+  .credentials, .profile-grid { grid-template-columns: 1fr; }
+  .site-header { flex-wrap: wrap; gap: 12px; padding: 18px 0; }
+  .account-nav { gap: 12px; }
+  .account-name { max-width: 90px; }
+}

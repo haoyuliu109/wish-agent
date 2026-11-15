@@ -1,0 +1,205 @@
+import express, { type ErrorRequestHandler, type Request, type Response } from 'express'
+import { DatabaseSync } from 'node:sqlite'
+import { randomBytes, createHash, scrypt, timingSafeEqual } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { emptyProfile, profileKeys, type Profile, type User, type Entry } from '../shared/types.ts'
+
+const cookieName = 'wish_session'
+const sessionDuration = 7 * 24 * 60 * 60 * 1000
+const hashOptions = { N: 2 ** 15, r: 8, p: 3, maxmem: 64 * 1024 * 1024 }
+type UserRow = { id: number; username: string; profile: string; password_hash: string; salt: string }
+class HttpError extends Error {
+  status: number
+  constructor(status: number, message: string) { super(message); this.status = status }
+}
+function object(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new HttpError(400, '请提交有效的数据。')
+  return value as Record<string, unknown>
+}
+function parseProfile(value: unknown, previous: Profile = emptyProfile()): Profile {
+  const input = object(value ?? {})
+  const profile = { ...previous }
+  for (const key of profileKeys) {
+    if (input[key] === undefined) continue
+    if (typeof input[key] !== 'string' || input[key].length > 1000) throw new HttpError(400, '画像每个字段最多填写 1000 字。')
+    profile[key] = input[key].trim()
+  }
+  return profile
+}
+function credentials(value: unknown) {
+  const input = object(value)
+  if (typeof input.username !== 'string' || typeof input.password !== 'string') throw new HttpError(400, '请填写账号和密码。')
+  const username = input.username.normalize('NFKC').trim()
+  if (username.length < 3 || username.length > 32 || /[\u0000-\u001f\u007f]/u.test(username)) throw new HttpError(400, '账号需为 3–32 位，且不能包含控制字符。')
+  if (input.password.length < 8 || input.password.length > 128) throw new HttpError(400, '密码需为 8–128 位。')
+  return { username, key: username.toLowerCase(), password: input.password }
+}
+function passwordHash(password: string, salt: string): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    scrypt(password, salt, 64, hashOptions, (error, key) => error ? reject(error) : resolve(key))
+  })
+}
+function digest(token: string) { return createHash('sha256').update(token).digest('hex') }
+function publicUser(row: UserRow): User { return { id: row.id, username: row.username, profile: JSON.parse(row.profile) as Profile } }
+function cookieToken(req: Request) {
+  return req.headers.cookie?.split(';').map(item => item.trim()).find(item => item.startsWith(cookieName + '='))?.slice(cookieName.length + 1)
+}
+function setCookie(res: Response, token: string, maxAge: number) {
+  res.cookie(cookieName, token, { httpOnly: true, sameSite: 'strict', secure: false, path: '/api', maxAge })
+}
+
+export function createApp(options: {
+  dbPath: string
+  allowedOrigins?: string[]
+  now?: () => number
+  rateLimitMax?: number
+}) {
+  if (options.dbPath !== ':memory:') mkdirSync(dirname(options.dbPath), { recursive: true })
+  const db = new DatabaseSync(options.dbPath)
+  db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;')
+  const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
+  if (version > 1) { db.close(); throw new Error('数据库版本高于当前程序支持的版本。') }
+  db.exec(`
+    BEGIN;
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT NOT NULL, username_key TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL, salt TEXT NOT NULL, profile TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS sessions (
+      token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
+    CREATE TABLE IF NOT EXISTS entries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      mode TEXT NOT NULL CHECK(mode IN ('input', 'output')),
+      text TEXT NOT NULL, created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS entries_owner_time ON entries(user_id, created_at DESC, id DESC);
+    PRAGMA user_version = 1;
+    COMMIT;
+  `)
+  const app = express()
+  const now = options.now ?? Date.now
+  const origins = new Set(options.allowedOrigins ?? [
+    'http://127.0.0.1:5173', 'http://localhost:5173',
+    'http://127.0.0.1:3001', 'http://localhost:3001',
+  ])
+  const attempts = new Map<string, { count: number; expires: number }>()
+  app.disable('x-powered-by')
+  app.use('/api', (_req, res, next) => { res.set('Cache-Control', 'no-store'); next() })
+  app.use('/api', (req, _res, next) => {
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+      if (req.headers.origin && !origins.has(req.headers.origin)) throw new HttpError(403, '不允许的请求来源。')
+      if (!req.is('application/json')) throw new HttpError(415, '请使用 JSON 格式提交数据。')
+    }
+    next()
+  })
+  app.use(express.json({ limit: '64kb' }))
+  app.use(['/api/auth/register', '/api/auth/login'], (req, _res, next) => {
+    if (req.method !== 'POST') return next()
+    for (const [key, value] of attempts) if (value.expires <= now()) attempts.delete(key)
+    const key = req.ip ?? 'local'
+    const attempt = attempts.get(key) ?? { count: 0, expires: now() + 15 * 60 * 1000 }
+    attempt.count++
+    attempts.set(key, attempt)
+    if (attempt.count > (options.rateLimitMax ?? 10)) throw new HttpError(429, '尝试次数过多，请在 15 分钟后重试。')
+    next()
+  })
+  const findUser = (key: string) => db.prepare('SELECT * FROM users WHERE username_key = ?').get(key) as UserRow | undefined
+  function issueSession(req: Request, userId: number) {
+    const previous = cookieToken(req)
+    if (previous) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(digest(previous))
+    db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(now())
+    const token = randomBytes(32).toString('base64url')
+    db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(digest(token), userId, now() + sessionDuration)
+    return token
+  }
+  function currentUser(req: Request): UserRow {
+    const token = cookieToken(req)
+    if (!token) throw new HttpError(401, '请先登录。')
+    const row = db.prepare(`
+      SELECT users.* FROM sessions JOIN users ON users.id = sessions.user_id
+      WHERE sessions.token_hash = ? AND sessions.expires_at > ?
+    `).get(digest(token), now()) as UserRow | undefined
+    if (!row) throw new HttpError(401, '登录已过期，请重新登录。')
+    return row
+  }
+  app.post('/api/auth/register', async (req, res) => {
+    const input = object(req.body)
+    const { username, key, password } = credentials(input)
+    const profile = parseProfile(input.profile)
+    if (findUser(key)) throw new HttpError(409, '这个账号已被注册。')
+    const salt = randomBytes(16).toString('hex')
+    const hash = await passwordHash(password, salt)
+    // Hashing is asynchronous; check again before the synchronous transaction.
+    if (findUser(key)) throw new HttpError(409, '这个账号已被注册。')
+    db.exec('BEGIN')
+    let token: string
+    let row: UserRow
+    try {
+      const result = db.prepare('INSERT INTO users (username, username_key, password_hash, salt, profile) VALUES (?, ?, ?, ?, ?)').run(username, key, hash.toString('hex'), salt, JSON.stringify(profile))
+      row = db.prepare('SELECT * FROM users WHERE id = ?').get(result.lastInsertRowid) as UserRow
+      token = issueSession(req, row.id)
+      db.exec('COMMIT')
+    } catch (error) { db.exec('ROLLBACK'); throw error }
+    setCookie(res, token, sessionDuration)
+    res.status(201).json({ user: publicUser(row) })
+  })
+  app.post('/api/auth/login', async (req, res) => {
+    const { key, password } = credentials(req.body)
+    const row = findUser(key)
+    const candidate = await passwordHash(password, row?.salt ?? 'missing-user-dummy-salt')
+    if (!row || !timingSafeEqual(candidate, Buffer.from(row.password_hash, 'hex'))) throw new HttpError(401, '账号或密码不正确。')
+    const token = issueSession(req, row.id)
+    setCookie(res, token, sessionDuration)
+    res.json({ user: publicUser(row) })
+  })
+  app.post('/api/auth/logout', (req, res) => {
+    const token = cookieToken(req)
+    if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(digest(token))
+    setCookie(res, '', 0)
+    res.status(204).end()
+  })
+  app.get('/api/auth/me', (req, res) => { res.json({ user: publicUser(currentUser(req)) }) })
+  app.patch('/api/profile', (req, res) => {
+    const user = currentUser(req)
+    const profile = parseProfile(req.body, publicUser(user).profile)
+    db.prepare('UPDATE users SET profile = ? WHERE id = ?').run(JSON.stringify(profile), user.id)
+    res.json({ user: { ...publicUser(user), profile } })
+  })
+  function entryResult(row: { id: number; mode: Entry['mode']; text: string; created_at: number }): Entry {
+    return { id: row.id, mode: row.mode, text: row.text, createdAt: new Date(row.created_at).toISOString() }
+  }
+  app.get('/api/entries', (req, res) => {
+    const user = currentUser(req)
+    const rows = db.prepare('SELECT id, mode, text, created_at FROM entries WHERE user_id = ? ORDER BY created_at DESC, id DESC').all(user.id)
+    res.json({ entries: rows.map(row => entryResult(row as Parameters<typeof entryResult>[0])) })
+  })
+  app.post('/api/entries', (req, res) => {
+    const user = currentUser(req)
+    const input = object(req.body)
+    if (input.mode !== 'input' && input.mode !== 'output') throw new HttpError(400, '请选择输入或输出模式。')
+    if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 2000) throw new HttpError(400, '记录需为 1–2000 字。')
+    const text = input.text.trim()
+    const time = now()
+    const result = db.prepare('INSERT INTO entries (user_id, mode, text, created_at) VALUES (?, ?, ?, ?)').run(user.id, input.mode, text, time)
+    res.status(201).json({ entry: entryResult({ id: Number(result.lastInsertRowid), mode: input.mode, text, created_at: time }) })
+  })
+  app.use('/api', (_req, res) => { res.status(404).json({ error: '接口不存在。' }) })
+  const errors: ErrorRequestHandler = (error: unknown, _req, res, _next) => {
+    if (error instanceof HttpError) { res.status(error.status).json({ error: error.message }); return }
+    if (error && typeof error === 'object' && 'status' in error && (error.status === 400 || error.status === 413)) {
+      res.status(error.status).json({ error: error.status === 413 ? '提交的数据过大。' : 'JSON 数据格式不正确。' })
+      return
+    }
+    // Never log request bodies, passwords, or session tokens.
+    console.error('账号服务发生内部错误。')
+    res.status(500).json({ error: '暂时无法完成操作，请稍后重试。' })
+  }
+  app.use(errors)
+  return { app, close: () => db.close() }
+}
