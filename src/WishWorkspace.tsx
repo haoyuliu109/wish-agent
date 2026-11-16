@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { type Entry, type Mode } from '../shared/types.ts'
+import { type Entry, type Mode, type AgentPlanResponse } from '../shared/types.ts'
 import { api, ApiError, getAgentPlan } from './api.ts'
 import { AgentPlanPanel, type PlanState } from './AgentPlanPanel.tsx'
 
@@ -14,10 +14,19 @@ const modes = {
   },
 }
 
-export function WishWorkspace({ onExpired }: { onExpired: () => void }) {
+export function WishWorkspace({ onExpired, active = true }: { onExpired: () => void; active?: boolean }) {
   const [mode, setMode] = useState<Mode>('input')
   const [drafts, setDrafts] = useState<Record<Mode, string>>({ input: '', output: '' })
   const [planState, setPlanState] = useState<PlanState | null>(null)
+  const [entries, setEntries] = useState<Entry[]>([])
+  const [selectedId, setSelectedId] = useState<number | null>(null)
+  const selected = useRef<number | null>(null)
+  const [refresh, setRefresh] = useState(0)
+  const [historyError, setHistoryError] = useState('')
+  const [actionBusy, setActionBusy] = useState(false)
+  const [actionError, setActionError] = useState('')
+  const expired = useRef(onExpired)
+  useEffect(() => { expired.current = onExpired }, [onExpired])
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
@@ -25,20 +34,75 @@ export function WishWorkspace({ onExpired }: { onExpired: () => void }) {
   const planRequest = useRef(0)
   const current = modes[mode]
 
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
-  async function loadPlan(entryId: number) {
-    const requestId = ++planRequest.current
+  function selectWish(entryId: number) {
+    selected.current = entryId
+    planRequest.current++
+    setSelectedId(entryId)
     setPlanState({ entryId, loading: true, result: null, error: '' })
+    setActionError('')
+  }
+  async function loadHistory() {
     try {
-      const result = await getAgentPlan(entryId)
-      if (!mounted.current || requestId !== planRequest.current) return
-      if (result.entryId !== entryId) throw new Error('计划与当前愿望不一致，请重试。')
-      setPlanState({ entryId, loading: false, result, error: '' })
+      const result = await api<{ entries: Entry[] }>('/entries')
+      if (!mounted.current) return
+      const wishes = result.entries.filter(entry => entry.mode === 'input')
+      setEntries(previous => [...new Map([...wishes, ...previous].map(entry => [entry.id, entry])).values()].sort((a, b) => b.id - a.id))
+      setHistoryError('')
+      if (selected.current === null && wishes[0]) selectWish(wishes[0].id)
     } catch (error) {
-      if (!mounted.current || requestId !== planRequest.current) return
-      if (error instanceof ApiError && error.status === 401) onExpired()
-      else setPlanState({ entryId, loading: false, result: null, error: error instanceof Error ? error.message : '请稍后重试。' })
+      if (!mounted.current) return
+      if (error instanceof ApiError && error.status === 401) expired.current()
+      else setHistoryError('暂时无法读取已保存的愿望，可重试。')
     }
+  }
+  useEffect(() => {
+    mounted.current = true
+    queueMicrotask(() => { if (mounted.current) void loadHistory() })
+    return () => { mounted.current = false }
+  }, [])
+  useEffect(() => {
+    if (!active || mode !== 'input' || selectedId === null) return
+    const entryId = selectedId
+    const requestId = ++planRequest.current
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let stopped = false
+    async function read() {
+      setPlanState(previous => previous?.entryId === entryId ? { ...previous, loading: true, error: '' } : { entryId, loading: true, result: null, error: '' })
+      try {
+        const result = await getAgentPlan(entryId, controller.signal)
+        if (stopped || requestId !== planRequest.current) return
+        if (result.entryId !== entryId) throw new Error('计划与当前愿望不一致，请重试。')
+        setPlanState({ entryId, loading: false, result, error: '' })
+        if (result.status === 'queued' || result.status === 'running') timer = setTimeout(() => { void read() }, 2000)
+      } catch (error) {
+        if (stopped || requestId !== planRequest.current) return
+        if (error instanceof ApiError && error.status === 401) expired.current()
+        else setPlanState(previous => ({ entryId, loading: false, result: previous?.entryId === entryId ? previous.result : null, error: error instanceof Error ? error.message : '请稍后重试。' }))
+      }
+    }
+    void read()
+    return () => { stopped = true; controller.abort(); if (timer) clearTimeout(timer) }
+  }, [selectedId, mode, refresh, active])
+
+  async function planAction(action: 'run' | 'reply' | 'cancel', text?: string) {
+    const result = planState?.result
+    if (!result || actionBusy) return
+    setActionBusy(true)
+    setActionError('')
+    try {
+      const next = await api<AgentPlanResponse>('/entries/' + result.entryId + '/plan/' + action, {
+        method: 'POST', body: { taskId: result.taskId, questionId: result.question?.id, text },
+      })
+      if (!mounted.current || selected.current !== result.entryId) return
+      planRequest.current++
+      setPlanState({ entryId: result.entryId, loading: false, result: next, error: '' })
+      setRefresh(value => value + 1)
+    } catch (error) {
+      if (!mounted.current || selected.current !== result.entryId) return
+      if (error instanceof ApiError && error.status === 401) expired.current()
+      else setActionError(error instanceof Error ? error.message : '操作失败，请重试。')
+    } finally { if (mounted.current) setActionBusy(false) }
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -53,7 +117,10 @@ export function WishWorkspace({ onExpired }: { onExpired: () => void }) {
       if (!mounted.current) return
       setDrafts(previous => ({ ...previous, [mode]: '' }))
       setNotice(mode === 'input' ? '愿望已保存。' : '当前情境已保存。')
-      if (mode === 'input') void loadPlan(result.entry.id)
+      if (mode === 'input') {
+        setEntries(previous => [result.entry, ...previous])
+        selectWish(result.entry.id)
+      }
     } catch (error) {
       if (!mounted.current) return
       if (error instanceof ApiError && error.status === 401) onExpired()
@@ -67,7 +134,7 @@ export function WishWorkspace({ onExpired }: { onExpired: () => void }) {
         <div className="mode-switch" role="group" aria-label="对话模式">
           {(['input', 'output'] as const).map(value => <button key={value} type="button"
             disabled={saving} aria-pressed={mode === value}
-            onClick={() => { setMode(value); setNotice(''); setError('') }}>
+            onClick={() => { if (value === mode) return; planRequest.current++; setMode(value); setNotice(''); setError('') }}>
             <span aria-hidden="true">{value === 'input' ? '＋' : '↗'}</span> {modes[value].label}
           </button>)}
         </div>
@@ -93,6 +160,14 @@ export function WishWorkspace({ onExpired }: { onExpired: () => void }) {
     <div className="storage-note" id="storage-note"><span aria-hidden="true">◌</span> 提交后会保存到当前账号。</div>
     {error && <p role="alert" className="error-message">{error}</p>}
     <p className="notice" role="status">{notice}</p>
-    {mode === 'input' && planState && <AgentPlanPanel state={planState} onRefresh={() => { void loadPlan(planState.entryId) }} />}
+    {mode === 'input' && <>
+      {historyError && <p className="error-message" role="alert">{historyError} <button className="text-button" type="button" onClick={() => { void loadHistory() }}>重试读取愿望</button></p>}
+      {!!entries.length && <div className="wish-picker"><label htmlFor="saved-wish">已保存的愿望</label>
+        <select id="saved-wish" value={selectedId ?? ''} disabled={actionBusy} onChange={event => selectWish(Number(event.target.value))}>
+          {entries.map(entry => <option key={entry.id} value={entry.id}>{entry.text.slice(0, 80)}</option>)}
+        </select></div>}
+      {planState && <AgentPlanPanel key={planState.entryId} state={planState} busy={actionBusy} actionError={actionError}
+        onAction={planAction} onRefresh={() => { setRefresh(value => value + 1) }} />}
+    </>}
   </>
 }

@@ -23,7 +23,7 @@ async function fixture(options: Partial<Parameters<typeof createApp>[0]> = {}) {
       const data = (response.status === 204 ? {} : await response.json()) as { user: User; entry: Entry; entries: Entry[]; error?: string }
       return { status: response.status, data, cookie: response.headers.get('set-cookie')?.split(';')[0], setCookie: response.headers.get('set-cookie') }
     },
-    async close() { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); service.close() },
+    async close() { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); await service.close() },
   }
 }
 const signup = (username = 'Alice', profile?: unknown) => ({ username, password: 'correct horse 123', profile })
@@ -104,7 +104,8 @@ test('计划预留接口仅允许读取自己的输入愿望，返回待接入�
     const path = '/entries/' + wish.data.entry.id + '/plan'
     const response = await f.request(path, 'GET', undefined, alice.cookie)
     assert.equal(response.status, 200)
-    assert.deepEqual(response.data, { entryId: wish.data.entry.id, status: 'not_connected', plan: null })
+    assert.equal('status' in response.data && response.data.status, 'not_connected')
+    assert.equal('plan' in response.data && response.data.plan, null)
     assert.equal((await f.request(path, 'GET', undefined, bob.cookie)).status, 404)
     assert.equal((await f.request(path)).status, 401)
     assert.equal((await f.request('/entries/' + context.data.entry.id + '/plan', 'GET', undefined, alice.cookie)).status, 404)

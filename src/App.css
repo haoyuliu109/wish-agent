@@ -45,6 +45,18 @@ textarea:focus-visible { outline-offset: -5px; }
 .plan-title { color: #42603e; font-size: 14px; margin: 16px 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .plan-steps { margin: 0; padding-left: 22px; color: #607454; font-size: 13px; }
 .plan-steps li { padding: 7px 0 7px 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wish-picker { margin-top: 22px; display: grid; gap: 8px; font-size: 12px; color: #52674f; }
+.wish-picker select { width: 100%; min-width: 0; padding: 10px; border: 1px solid #d8dfd1; border-radius: 8px; background: #fffef9; color: #294c3c; }
+.plan-result { font-size: 13px; line-height: 1.9; overflow-wrap: anywhere; }
+.plan-result h4 { margin: 18px 0 8px; color: #42603e; }
+.plan-result a { color: #315f48; text-underline-offset: 3px; }
+.plan-markdown pre { overflow: auto; padding: 12px; background: #e7ecdf; border-radius: 8px; }
+.plan-progress { margin-top: 14px; color: #607454; font-size: 12px; line-height: 1.9; }
+.plan-next { border-left: 3px solid #7c946c; padding-left: 14px; }
+.plan-next p { white-space: pre-wrap; }
+.plan-reply { margin-top: 20px; font-size: 13px; }
+.plan-reply textarea { border: 1px solid #d8dfd1; background: #fffef9; min-height: 90px; margin: 10px 0; padding: 12px; }
+.plan-actions { display: flex; gap: 24px; margin-top: 18px; }
 footer { display: flex; justify-content: space-between; padding: 23px 0; border-top: 1px solid #e2e5db; color: #98a08e; font-size: 10px; }
 @media (max-width: 640px) {
   .page-shell { padding: 0 22px; }
@@ -82,10 +94,39 @@ footer { display: flex; justify-content: space-between; padding: 23px 0; border-
 .text-button:hover { text-decoration: underline; }
 .text-button:disabled { opacity: .5; }
 .account-nav { display: flex; align-items: center; gap: 16px; }
+.account-nav [aria-current='page'] { color: #254c40; font-weight: 650; text-decoration: underline; text-underline-offset: 5px; }
 .account-name { font-size: 12px; color: #66785b; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .profile-editor { margin-bottom: 24px; }
 .form-actions { display: flex; gap: 20px; align-items: center; }
+.main--view { max-width: none; }
+.view-page { padding-top: 32px; }
+.view-heading, .view-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.view-heading { margin-bottom: 24px; }
+.view-heading h1 { margin: 0; font-size: 32px; letter-spacing: -1px; }
+.view-heading .eyebrow { margin-bottom: 6px; }
+.view-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; align-items: start; }
+.view-column { min-width: 0; }
+.view-section-heading { padding-bottom: 12px; border-bottom: 1px solid #d8dfd1; margin-bottom: 16px; }
+.view-section-heading h2 { margin: 0; font-size: 17px; }
+.view-card { min-width: 0; padding: 18px; margin-bottom: 14px; border: 1px solid #d8dfd1; background: #fffef9; border-radius: 12px; font-size: 13px; line-height: 1.8; overflow-wrap: anywhere; scroll-margin-top: 20px; }
+.view-card--focused { border-color: #6d855e; box-shadow: 0 0 0 2px #6d855e26; }
+.view-meta { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; color: #75846e; font-size: 10px; }
+.view-excerpt { white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; margin: 10px 0; }
+.view-summary { color: #64745b; font-size: 12px; }
+.view-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.view-related { display: block; margin-top: 10px; }
+.view-run-detail { border-top: 1px solid #e2e5db; margin-top: 12px; padding-top: 8px; }
+.view-run-detail h3 { font-size: 13px; margin: 18px 0 8px; }
+.view-events { padding-left: 18px; }
+.view-events > li { padding: 8px 0 12px 6px; border-bottom: 1px solid #e2e5db; }
+.view-answer { border-left: 2px solid #b0bd98; padding-left: 12px; margin: 12px 0; }
+.view-answer time { font-size: 10px; color: #75846e; }
+.view-card summary { cursor: pointer; color: #526c4e; font-size: 12px; }
+.view-list-footer { color: #7a8379; font-size: 12px; padding: 6px 0 16px; }
 @media (max-width: 640px) {
+  .view-columns { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .view-heading { align-items: flex-start; }
+  .view-card { padding: 15px; }
   .auth-card { padding: 20px; }
   .credentials, .profile-grid { grid-template-columns: 1fr; }
   .site-header { flex-wrap: wrap; gap: 12px; padding: 18px 0; }

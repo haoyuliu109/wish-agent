@@ -3,7 +3,11 @@ import { DatabaseSync } from 'node:sqlite'
 import { randomBytes, createHash, scrypt, timingSafeEqual } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { emptyProfile, profileKeys, type Profile, type User, type Entry, type AgentPlanResponse } from '../shared/types.ts'
+import { emptyProfile, profileKeys, type Profile, type User, type Entry } from '../shared/types.ts'
+import type { AgentExecutor } from './agent/contracts.ts'
+import { createTaskService, migrateTasks, TaskError } from './agent/tasks.ts'
+import { migrateWorkEvents } from './agent/events.ts'
+import { createViewService } from './view.ts'
 
 const cookieName = 'wish_session'
 const sessionDuration = 7 * 24 * 60 * 60 * 1000
@@ -54,13 +58,15 @@ export function createApp(options: {
   allowedOrigins?: string[]
   now?: () => number
   rateLimitMax?: number
+  agent?: AgentExecutor
+  agentLimits?: { timeoutMs?: number; concurrency?: number; maxModelCalls?: number; maxWebCalls?: number }
 }) {
   if (options.dbPath !== ':memory:') mkdirSync(dirname(options.dbPath), { recursive: true })
   const db = new DatabaseSync(options.dbPath)
   db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;')
   const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
-  if (version > 1) { db.close(); throw new Error('数据库版本高于当前程序支持的版本。') }
-  db.exec(`
+  if (version > 3) { db.close(); throw new Error('数据库版本高于当前程序支持的版本。') }
+  if (version === 0) db.exec(`
     BEGIN;
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -82,6 +88,10 @@ export function createApp(options: {
     PRAGMA user_version = 1;
     COMMIT;
   `)
+  if (version < 2) migrateTasks(db)
+  if (version < 3) migrateWorkEvents(db)
+  const tasks = createTaskService(db, { executor: options.agent, ...options.agentLimits, now: options.now })
+  const view = createViewService(db)
   const app = express()
   const now = options.now ?? Date.now
   const origins = new Set(options.allowedOrigins ?? [
@@ -174,15 +184,37 @@ export function createApp(options: {
   function entryResult(row: { id: number; mode: Entry['mode']; text: string; created_at: number }): Entry {
     return { id: row.id, mode: row.mode, text: row.text, createdAt: new Date(row.created_at).toISOString() }
   }
-  app.get('/api/entries/:entryId/plan', (req, res) => {
-    const user = currentUser(req)
+  function planEntryId(req: Request) {
     const entryId = Number(req.params.entryId)
     if (!Number.isSafeInteger(entryId) || entryId < 1) throw new HttpError(400, '愿望编号不正确。')
-    const entry = db.prepare("SELECT id FROM entries WHERE id = ? AND user_id = ? AND mode = 'input'").get(entryId, user.id)
-    if (!entry) throw new HttpError(404, '未找到这条愿望。')
-    // Replace this placeholder with Agent results later; retain the ownership check above.
-    const result: AgentPlanResponse = { entryId, status: 'not_connected', plan: null }
-    res.json(result)
+    return entryId
+  }
+  app.get('/api/entries/:entryId/plan', (req, res) => {
+    const user = currentUser(req)
+    res.json(tasks.get(planEntryId(req), user.id))
+  })
+  app.post('/api/entries/:entryId/plan/run', (req, res) => {
+    const user = currentUser(req)
+    const body = object(req.body)
+    res.status(202).json(tasks.run(planEntryId(req), user.id, publicUser(user).profile, body.taskId))
+  })
+  app.post('/api/entries/:entryId/plan/reply', (req, res) => {
+    const user = currentUser(req)
+    const body = object(req.body)
+    res.status(202).json(tasks.reply(planEntryId(req), user.id, body.taskId, body.questionId, body.text))
+  })
+  app.post('/api/entries/:entryId/plan/cancel', (req, res) => {
+    const user = currentUser(req)
+    res.json(tasks.cancel(planEntryId(req), user.id, object(req.body).taskId))
+  })
+  app.get('/api/view/user-records', (req, res) => {
+    res.json(view.users(currentUser(req).id, req.query.cursor))
+  })
+  app.get('/api/view/agent-runs', (req, res) => {
+    res.json(view.runs(currentUser(req).id, req.query.cursor))
+  })
+  app.get('/api/view/agent-runs/:taskId', (req, res) => {
+    res.json(view.detail(currentUser(req).id, String(req.params.taskId)))
   })
   app.get('/api/entries', (req, res) => {
     const user = currentUser(req)
@@ -196,12 +228,20 @@ export function createApp(options: {
     if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 2000) throw new HttpError(400, '记录需为 1–2000 字。')
     const text = input.text.trim()
     const time = now()
-    const result = db.prepare('INSERT INTO entries (user_id, mode, text, created_at) VALUES (?, ?, ?, ?)').run(user.id, input.mode, text, time)
-    res.status(201).json({ entry: entryResult({ id: Number(result.lastInsertRowid), mode: input.mode, text, created_at: time }) })
+    db.exec('BEGIN')
+    let entryId: number
+    try {
+      const result = db.prepare('INSERT INTO entries (user_id, mode, text, created_at) VALUES (?, ?, ?, ?)').run(user.id, input.mode, text, time)
+      entryId = Number(result.lastInsertRowid)
+      if (input.mode === 'input') tasks.create(entryId, user.id, publicUser(user).profile)
+      db.exec('COMMIT')
+    } catch (error) { db.exec('ROLLBACK'); throw error }
+    tasks.kick()
+    res.status(201).json({ entry: entryResult({ id: entryId, mode: input.mode, text, created_at: time }) })
   })
   app.use('/api', (_req, res) => { res.status(404).json({ error: '接口不存在。' }) })
   const errors: ErrorRequestHandler = (error: unknown, _req, res, _next) => {
-    if (error instanceof HttpError) { res.status(error.status).json({ error: error.message }); return }
+    if (error instanceof HttpError || error instanceof TaskError) { res.status(error.status).json({ error: error.message }); return }
     if (error && typeof error === 'object' && 'status' in error && (error.status === 400 || error.status === 413)) {
       res.status(error.status).json({ error: error.status === 413 ? '提交的数据过大。' : 'JSON 数据格式不正确。' })
       return
@@ -211,5 +251,5 @@ export function createApp(options: {
     res.status(500).json({ error: '暂时无法完成操作，请稍后重试。' })
   }
   app.use(errors)
-  return { app, close: () => db.close() }
+  return { app, close: async () => { await tasks.close(); db.close() } }
 }

@@ -18,6 +18,9 @@ test('注册、画像、保存等待与失败重试、草稿隔离、账号切�
   let records = {}
   let saveHook = null
   let planHook = null
+  let actionHook = null
+  let viewHook = null
+  const actions = []
   const planCalls = []
   let historyReads = 0
   let registrationBody
@@ -38,6 +41,7 @@ test('注册、画像、保存等待与失败重试、草稿隔离、账号切�
     }
     if (path === '/api/auth/logout') { currentUser = null; return new Response(null, { status: 204 }) }
     if (!currentUser) return json({ error: '登录已过期。' }, 401)
+    if (path.startsWith('/api/view/')) return viewHook ? viewHook(path) : json({ items: [], nextCursor: null })
     if (path === '/api/profile') {
       currentUser.profile = { ...currentUser.profile, ...body }
       return json({ user: currentUser })
@@ -47,6 +51,10 @@ test('注册、画像、保存等待与失败重试、草稿隔离、账号切�
       const entry = { id: records[currentUser.id].length + 1, ...body, createdAt: new Date().toISOString() }
       records[currentUser.id].unshift(entry)
       return json({ entry }, 201)
+    }
+    if (/^\/api\/entries\/\d+\/plan\/(run|reply|cancel)$/.test(path)) {
+      actions.push({ path, body })
+      return actionHook ? actionHook(path, body) : json({ error: '尚未配置' }, 503)
     }
     if (/^\/api\/entries\/\d+\/plan$/.test(path)) {
       const entryId = Number(path.split('/')[3])
@@ -81,7 +89,7 @@ test('注册、画像、保存等待与失败重试、草稿隔离、账号切�
       assert.ok(document.querySelector('#wish-message'))
       assert.equal(document.querySelector('.agent-plan'), null)
       assert.equal(document.querySelector('.entries'), null)
-      assert.equal(historyReads, 0)
+      assert.equal(historyReads, 1)
     })
     await t.test('独立草稿、等待状态、保存失败不清空、重试成功才清空', async () => {
       await click('我想零基础学 Python')
@@ -119,7 +127,7 @@ test('注册、画像、保存等待与失败重试、草稿隔离、账号切�
       assert.equal(document.querySelector('.agent-plan'), null)
       assert.match(records[1][0].text, /第二行/)
       assert.deepEqual(planCalls, [1])
-      assert.equal(historyReads, 0)
+      assert.equal(historyReads, 1)
     })
     await t.test('计划加载失败可单独重试，成功渲染计划且不执行 HTML', async () => {
       await click('输入')
@@ -155,7 +163,76 @@ test('注册、画像、保存等待与失败重试、草稿隔离、账号切�
       assert.equal(document.querySelector('.plan-title').textContent, '最新愿望计划')
       planHook = null
     })
-    await t.test('修改画像后重新打开显示新内容，刷新不加载或展示历史记录', async () => {
+    await t.test('执行中自动轮询，成果保留，切换模式停止轮询', async () => {
+      let reads = 0
+      planHook = entryId => json({ entryId, taskId: 'poll-task', status: ++reads === 1 ? 'running' : 'ready', stage: '正在准备', progress: [], plan: {
+        title: '已经保存的准备', steps: ['实际行动'], understanding: '准备活动', completed: [],
+        body: '安全的正文', sources: [], assumptions: [], nextAction: '确定时间',
+      } })
+      await fill('#wish-message', '自动轮询的愿望')
+      await click('记下愿望')
+      assert.match(document.querySelector('.plan-state').textContent, /准备中/)
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 2100)) })
+      assert.equal(reads, 2)
+      assert.match(document.querySelector('.plan-state').textContent, /准备完成/)
+      planHook = () => Promise.reject(new Error('offline'))
+      await click('更新计划')
+      assert.match(document.querySelector('.plan-title').textContent, /已经保存的准备/)
+      assert.match(document.querySelector('.agent-plan [role="alert"]').textContent, /无法加载/)
+      reads = 0
+      planHook = entryId => { reads++; return json({ entryId, status: 'running', stage: '准备中', plan: null, progress: [] }) }
+      await click('重试加载计划')
+      assert.equal(reads, 1)
+      await click('输出')
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 2100)) })
+      assert.equal(reads, 1)
+      planHook = null
+      await click('输入')
+    })
+    await t.test('等待回答、提交失败保留回答、恢复任务与安全 Markdown 展示', async () => {
+      const readyPlan = {
+        title: '完整成果', understanding: '准备活动', steps: ['确定时间'], completed: ['准备了邀请文案'],
+        body: '# 邀请文案\n<script>alert(1)</script>\n<img src=x onerror="alert(1)">\n[危险](javascript:alert%281%29)\n[资料](https://example.org/guide)',
+        sources: [{ title: '公开资料', url: 'https://example.org/guide' }], assumptions: ['时间待定'], nextAction: '选择时间',
+      }
+      planHook = entryId => json({ entryId, taskId: 'reply-task', status: 'waiting_user', stage: '需要你补充信息', plan: readyPlan,
+        question: { id: 'question-1', text: '活动多少人？' }, progress: [] })
+      await fill('#wish-message', '需要补充信息的愿望')
+      await click('记下愿望')
+      await fill('#agent-reply', '十个人')
+      actionHook = () => Promise.reject(new Error('offline'))
+      await click('提交回答并继续')
+      assert.equal(document.querySelector('#agent-reply').value, '十个人')
+      assert.match(document.querySelector('.plan-title').textContent, /完整成果/)
+      assert.equal(document.querySelectorAll('.agent-plan script, .agent-plan img').length, 0)
+      assert.ok([...document.querySelectorAll('.agent-plan a')].every(link => link.href.startsWith('https://')))
+      actionHook = (_path, body) => {
+        assert.deepEqual(body, { taskId: 'reply-task', questionId: 'question-1', text: '十个人' })
+        planHook = entryId => json({ entryId, taskId: 'reply-task', status: 'ready', stage: '准备完成', plan: readyPlan, question: null, progress: [] })
+        return json({ entryId: selectedEntry(), taskId: 'reply-task', status: 'queued', plan: readyPlan, question: null, progress: [] })
+      }
+      const selectedEntry = () => Number(document.querySelector('#saved-wish').value)
+      await click('提交回答并继续')
+      assert.equal(document.querySelector('#agent-reply'), null)
+      assert.match(document.querySelector('.plan-state').textContent, /准备完成/)
+      assert.ok(actions.at(-1).path.endsWith('/reply'))
+      actionHook = () => {
+        planHook = entryId => json({ entryId, taskId: 'retry-task', status: 'running', stage: '准备中', plan: readyPlan, progress: [] })
+        return json({ entryId: selectedEntry(), taskId: 'retry-task', status: 'running', plan: readyPlan, progress: [] })
+      }
+      await click('重新运行准备')
+      assert.match(document.querySelector('.plan-state').textContent, /准备中/)
+      actionHook = () => {
+        planHook = entryId => json({ entryId, taskId: 'retry-task', status: 'cancelled', stage: '已取消', plan: readyPlan, progress: [] })
+        return json({ entryId: selectedEntry(), taskId: 'retry-task', status: 'cancelled', plan: readyPlan, progress: [] })
+      }
+      await click('取消准备')
+      assert.match(document.querySelector('.plan-state').textContent, /已取消/)
+      assert.match(document.querySelector('.plan-title').textContent, /完整成果/)
+      actionHook = null
+      planHook = null
+    })
+    await t.test('修改画像后重新打开显示新内容，刷新恢复历史愿望与任务', async () => {
       await click('个人画像')
       await fill('#edit-goals', '做文件整理工具')
       await click('保存画像')
@@ -167,15 +244,85 @@ test('注册、画像、保存等待与失败重试、草稿隔离、账号切�
       await act(async () => root.render(createElement(App)))
       assert.ok(records[1].length > 0)
       assert.equal(document.querySelector('.entries'), null)
-      assert.equal(document.querySelector('.agent-plan'), null)
-      assert.equal(historyReads, 0)
+      assert.ok(document.querySelector('.agent-plan'))
+      assert.ok(document.querySelector('#saved-wish'))
+      assert.equal(historyReads, 2)
+    })
+    await t.test('View 同页两区、独立分页与重试、关联定位、轮询停止和返回草稿', async () => {
+      const at = new Date().toISOString()
+      const run = (taskId, status = 'ready') => ({ taskId, entryId: 1, input: '准备读书会', createdAt: at, updatedAt: at, status, stage: '调研资料', summary: '整理了流程' })
+      const details = (taskId, status = 'ready') => ({ ...run(taskId, status), plan: null, question: null, message: '', progress: [], sources: [], answers: [], legacy: false,
+        events: [{ id: 1, kind: 'progress', createdAt: at, data: { note: '实际处理摘要' } }] })
+      let failUsers = true
+      let failDetail = true
+      let linkedReads = 0
+      const paths = []
+      viewHook = path => {
+        paths.push(path)
+        if (path === '/api/view/user-records') {
+          if (failUsers) { failUsers = false; throw new Error('offline') }
+          return json({ items: [
+            { id: 'u1', kind: 'input', text: '准备读书会', entryId: 1, taskId: 'outside-page', createdAt: at, question: null },
+            { id: 'u2', kind: 'output', text: '现在有一小时', entryId: 2, taskId: null, createdAt: at, question: null },
+            { id: 'u3', kind: 'answer', text: '十人', entryId: 1, taskId: 'outside-page', createdAt: at, question: '几人？' },
+          ], nextCursor: 'users-next' })
+        }
+        if (path === '/api/view/user-records?cursor=users-next') return json({ items: [{ id: 'u4', kind: 'input', text: '旧愿望', entryId: 3, taskId: null, createdAt: at, question: null }], nextCursor: null })
+        if (path === '/api/view/agent-runs') return json({ items: [run('first-page')], nextCursor: 'agents-next' })
+        if (path === '/api/view/agent-runs?cursor=agents-next') return json({ items: [run('old-task')], nextCursor: null })
+        if (path === '/api/view/agent-runs/outside-page') {
+          if (failDetail) { failDetail = false; throw new Error('offline') }
+          return json(details('outside-page', ++linkedReads === 1 ? 'running' : 'ready'))
+        }
+        if (path.startsWith('/api/view/agent-runs/')) return json(details(path.split('/').at(-1)))
+        throw new Error('Unexpected View endpoint: ' + path)
+      }
+      await fill('#wish-message', '返回后仍在的草稿')
+      await click('view')
+      assert.equal(window.location.hash, '#/view')
+      assert.equal(document.querySelector('#wish-message').closest('[hidden]') !== null, true)
+      assert.equal(document.querySelectorAll('.view-columns > section').length, 2)
+      assert.equal(document.querySelectorAll('.view-page [role="tab"]').length, 0)
+      assert.match(document.querySelector('.view-page [role="alert"]').textContent, /无法连接/)
+      await click('重试读取记录')
+      assert.match(document.querySelector('.view-page').textContent, /输入愿望.*输出情境.*补充回答/s)
+      const userSection = document.querySelector('[aria-labelledby="user-records-title"]')
+      const agentSection = document.querySelector('[aria-labelledby="agent-records-title"]')
+      await act(async () => userSection.querySelectorAll('summary')[1].click())
+      assert.match(userSection.textContent, /尚未产生 Agent 输出/)
+      await act(async () => [...userSection.querySelectorAll('button')].find(button => button.textContent === '加载更多').click())
+      assert.equal(userSection.querySelectorAll('.view-card').length, 4)
+      assert.equal(agentSection.querySelectorAll('.view-card').length, 1)
+      await act(async () => [...agentSection.querySelectorAll('button')].find(button => button.textContent === '加载更多').click())
+      assert.equal(agentSection.querySelectorAll('.view-card').length, 2)
+      await click('查看关联任务')
+      assert.equal(window.location.hash, '#/view')
+      assert.ok(agentSection.querySelector('.view-card--focused'))
+      await click('重试任务详情')
+      assert.match(agentSection.querySelector('.view-card--focused').textContent, /实际处理摘要/)
+      assert.equal(linkedReads, 1)
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 2100)) })
+      assert.equal(linkedReads, 2)
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 2100)) })
+      assert.equal(linkedReads, 2)
+      await click('刷新用户记录')
+      assert.equal(userSection.querySelectorAll('.view-card').length, 3)
+      await click('返回主页')
+      assert.equal(document.querySelector('.view-page'), null)
+      assert.equal(document.querySelector('#wish-message').value, '返回后仍在的草稿')
+      assert.equal(document.querySelector('#wish-message').closest('[hidden]'), null)
+      assert.ok(paths.includes('/api/view/agent-runs?cursor=agents-next'))
+      viewHook = null
     })
     await t.test('退出后移除历史与草稿，新账号不显示旧账号内容', async () => {
       await click('我想零基础学 Python')
       await click('记下愿望')
       assert.ok(document.querySelector('.agent-plan'))
       await fill('#wish-message', '上一账号未提交的草稿')
+      await click('view')
+      assert.ok(document.querySelector('.view-page'))
       await click('退出登录')
+      assert.equal(document.querySelector('.view-page'), null)
       assert.equal(document.querySelector('.entries'), null)
       assert.equal(document.querySelector('.agent-plan'), null)
       assert.equal(document.querySelector('#wish-message'), null)

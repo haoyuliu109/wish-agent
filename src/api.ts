@@ -5,7 +5,7 @@ export class ApiError extends Error {
   constructor(status: number, message: string) { super(message); this.status = status }
 }
 
-export async function api<T>(path: string, options: { method?: string; body?: unknown } = {}): Promise<T> {
+export async function api<T>(path: string, options: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
   let response: Response
   try {
     response = await fetch('/api' + path, {
@@ -14,7 +14,7 @@ export async function api<T>(path: string, options: { method?: string; body?: un
       cache: 'no-store',
       headers: options.body === undefined ? undefined : { 'Content-Type': 'application/json' },
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
-      signal: AbortSignal.timeout(15000),
+      signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
     })
   } catch {
     throw new ApiError(0, '无法连接服务，请检查后端是否启动，再重试。')
@@ -26,6 +26,6 @@ export async function api<T>(path: string, options: { method?: string; body?: un
   return data as T
 }
 
-export function getAgentPlan(entryId: number): Promise<AgentPlanResponse> {
-  return api<AgentPlanResponse>('/entries/' + entryId + '/plan')
+export function getAgentPlan(entryId: number, signal?: AbortSignal): Promise<AgentPlanResponse> {
+  return api<AgentPlanResponse>('/entries/' + entryId + '/plan', { signal })
 }

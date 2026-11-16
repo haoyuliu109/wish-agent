@@ -9,14 +9,23 @@
     "dev:server": "node --env-file-if-exists=.env --watch server/index.ts",
     "start": "node --env-file-if-exists=.env server/index.ts",
     "build": "tsc -b && tsc -p tsconfig.server.json && vite build",
-    "test": "node --test server/app.test.ts tests/frontend.test.mjs",
+    "test": "node --test --test-concurrency=1 server/app.test.ts server/agent/*.test.ts tests/frontend.test.mjs",
     "lint": "oxlint",
+    "agent:smoke": "node --env-file-if-exists=.env server/agent/smoke.ts",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@langchain/core": "^1.4.1",
+    "@langchain/langgraph": "^1.7.4",
+    "@langchain/langgraph-checkpoint": "^1.2.2",
+    "@langchain/openai": "^1.8.4",
+    "deepagents": "^1.16.5",
     "express": "^5.3.0",
+    "langchain": "^1.6.6",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",
