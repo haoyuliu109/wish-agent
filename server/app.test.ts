@@ -65,6 +65,7 @@ test('登录、错误密码、退出失效与会话到期', async () => {
     assert.equal((await f.request('/auth/me', 'GET', undefined, next.cookie)).status, 401)
     assert.equal((await f.request('/profile', 'PATCH', { goals: 'expired' }, next.cookie)).status, 401)
     assert.equal((await f.request('/entries', 'POST', { mode: 'input', text: 'expired' }, next.cookie)).status, 401)
+    assert.equal((await f.request('/entries/1/plan', 'GET', undefined, next.cookie)).status, 401)
   } finally { await f.close() }
 })
 
@@ -90,6 +91,26 @@ test('两个账号的画像、愿望和情境隔离，服务端确定归属', as
     assert.equal((await f.request('/entries', 'POST', { mode: 'other', text: 'text' }, alice.cookie)).status, 400)
     assert.equal((await f.request('/entries', 'POST', { mode: 'input', text: 'x'.repeat(2001) }, alice.cookie)).status, 400)
     assert.equal((await f.request('/entries', 'POST', { mode: 'input', text: 'not logged in' })).status, 401)
+  } finally { await f.close() }
+})
+
+test('计划预留接口仅允许读取自己的输入愿望，返回待接入且不改动记录', async () => {
+  const f = await fixture()
+  try {
+    const alice = await f.request('/auth/register', 'POST', signup('Alice'))
+    const bob = await f.request('/auth/register', 'POST', signup('Bob'))
+    const wish = await f.request('/entries', 'POST', { mode: 'input', text: '学 Python' }, alice.cookie)
+    const context = await f.request('/entries', 'POST', { mode: 'output', text: '一小时空闲' }, alice.cookie)
+    const path = '/entries/' + wish.data.entry.id + '/plan'
+    const response = await f.request(path, 'GET', undefined, alice.cookie)
+    assert.equal(response.status, 200)
+    assert.deepEqual(response.data, { entryId: wish.data.entry.id, status: 'not_connected', plan: null })
+    assert.equal((await f.request(path, 'GET', undefined, bob.cookie)).status, 404)
+    assert.equal((await f.request(path)).status, 401)
+    assert.equal((await f.request('/entries/' + context.data.entry.id + '/plan', 'GET', undefined, alice.cookie)).status, 404)
+    assert.equal((await f.request('/entries/99999/plan', 'GET', undefined, alice.cookie)).status, 404)
+    assert.equal((await f.request('/entries/invalid/plan', 'GET', undefined, alice.cookie)).status, 400)
+    assert.equal((await f.request('/entries', 'GET', undefined, alice.cookie)).data.entries.length, 2)
   } finally { await f.close() }
 })
 

@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { randomBytes, createHash, scrypt, timingSafeEqual } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { emptyProfile, profileKeys, type Profile, type User, type Entry } from '../shared/types.ts'
+import { emptyProfile, profileKeys, type Profile, type User, type Entry, type AgentPlanResponse } from '../shared/types.ts'
 
 const cookieName = 'wish_session'
 const sessionDuration = 7 * 24 * 60 * 60 * 1000
@@ -174,6 +174,16 @@ export function createApp(options: {
   function entryResult(row: { id: number; mode: Entry['mode']; text: string; created_at: number }): Entry {
     return { id: row.id, mode: row.mode, text: row.text, createdAt: new Date(row.created_at).toISOString() }
   }
+  app.get('/api/entries/:entryId/plan', (req, res) => {
+    const user = currentUser(req)
+    const entryId = Number(req.params.entryId)
+    if (!Number.isSafeInteger(entryId) || entryId < 1) throw new HttpError(400, '愿望编号不正确。')
+    const entry = db.prepare("SELECT id FROM entries WHERE id = ? AND user_id = ? AND mode = 'input'").get(entryId, user.id)
+    if (!entry) throw new HttpError(404, '未找到这条愿望。')
+    // Replace this placeholder with Agent results later; retain the ownership check above.
+    const result: AgentPlanResponse = { entryId, status: 'not_connected', plan: null }
+    res.json(result)
+  })
   app.get('/api/entries', (req, res) => {
     const user = currentUser(req)
     const rows = db.prepare('SELECT id, mode, text, created_at FROM entries WHERE user_id = ? ORDER BY created_at DESC, id DESC').all(user.id)

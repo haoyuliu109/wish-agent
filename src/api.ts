@@ -1,3 +1,5 @@
+import { type AgentPlanResponse } from '../shared/types.ts'
+
 export class ApiError extends Error {
   status: number
   constructor(status: number, message: string) { super(message); this.status = status }
@@ -22,4 +24,8 @@ export async function api<T>(path: string, options: { method?: string; body?: un
   if (!response.ok) throw new ApiError(response.status, data?.error ?? '操作失败，请稍后重试。')
   if (!data) throw new ApiError(0, '服务返回了无法识别的数据，请稍后重试。')
   return data as T
+}
+
+export function getAgentPlan(entryId: number): Promise<AgentPlanResponse> {
+  return api<AgentPlanResponse>('/entries/' + entryId + '/plan')
 }

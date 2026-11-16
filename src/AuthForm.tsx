@@ -32,7 +32,7 @@ export function AuthForm({ onAuthenticated, notice }: { onAuthenticated: (user: 
       <button type="button" aria-pressed={!register} disabled={pending} onClick={() => { setRegister(false); setError('') }}>登录</button>
     </div>
     <h2 id="auth-title">{register ? '创建你的愿望收集箱' : '欢迎回来'}</h2>
-    <p className="form-description">{register ? '从一个账号开始，让想做的事有地方安放。' : '登录后，继续查看你的愿望和情境记录。'}</p>
+    <p className="form-description">{register ? '从一个账号开始，让想做的事有地方安放。' : '登录后，继续记录想做的事与此刻的情境。'}</p>
     {notice && <p role="status" className="notice">{notice}</p>}
     <form onSubmit={submit}>
       <fieldset className="credentials" disabled={pending}>
