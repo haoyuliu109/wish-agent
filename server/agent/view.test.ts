@@ -144,5 +144,24 @@ test('View 记录真实阶段、来源与成果；追问同任务，重跑新任
     f = await fixture(dbPath)
     assert.deepEqual((await f.request<ViewAgentRunDetail>(detailPath, alice.cookie)).data.answers, [])
     assert.equal((await f.request('/view/user-records', alice.cookie)).status, 200)
+    // A deployed v3 database can have the event table but be missing agent_answers.
+    await f.close()
+    const incomplete = new DatabaseSync(dbPath)
+    incomplete.exec('DROP TABLE agent_answers; PRAGMA user_version = 3;')
+    const existingEvents = incomplete.prepare('SELECT count(*) AS count FROM agent_work_events').get()!.count
+    incomplete.close()
+    f = await fixture(dbPath)
+    const recovered = await f.request<ViewPage<ViewUserRecord>>('/view/user-records', alice.cookie)
+    assert.equal(recovered.status, 200)
+    assert.ok(recovered.data.items.some(item => item.text === '办读书会'))
+    assert.deepEqual((await f.request<ViewAgentRunDetail>(detailPath, alice.cookie)).data.plan, final.plan)
+    await f.close()
+    f = await fixture(dbPath)
+    assert.equal((await f.request('/view/user-records', alice.cookie)).status, 200)
+    const upgraded = new DatabaseSync(dbPath, { readOnly: true })
+    try {
+      assert.equal(upgraded.prepare('PRAGMA user_version').get()!.user_version, 4)
+      assert.equal(upgraded.prepare('SELECT count(*) AS count FROM agent_work_events').get()!.count, existingEvents)
+    } finally { upgraded.close() }
   } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
 })

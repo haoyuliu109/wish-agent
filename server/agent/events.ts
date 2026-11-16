@@ -8,15 +8,15 @@ export function migrateWorkEvents(db: DatabaseSync) {
       question_id TEXT NOT NULL, question TEXT NOT NULL, answer TEXT NOT NULL, created_at INTEGER NOT NULL,
       PRIMARY KEY(task_id, question_id)
     );
-    CREATE TABLE agent_work_events (
+    CREATE TABLE IF NOT EXISTS agent_work_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       task_id TEXT NOT NULL REFERENCES agent_tasks(id) ON DELETE CASCADE,
       kind TEXT NOT NULL,
       data TEXT NOT NULL,
       created_at INTEGER NOT NULL
     );
-    CREATE INDEX agent_work_events_task ON agent_work_events(task_id, id);
-    PRAGMA user_version = 3;
+    CREATE INDEX IF NOT EXISTS agent_work_events_task ON agent_work_events(task_id, id);
+    PRAGMA user_version = 4;
     COMMIT;`)
 }
 

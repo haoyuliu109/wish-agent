@@ -65,7 +65,7 @@ export function createApp(options: {
   const db = new DatabaseSync(options.dbPath)
   db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;')
   const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
-  if (version > 3) { db.close(); throw new Error('数据库版本高于当前程序支持的版本。') }
+  if (version > 4) { db.close(); throw new Error('数据库版本高于当前程序支持的版本。') }
   if (version === 0) db.exec(`
     BEGIN;
     CREATE TABLE IF NOT EXISTS users (
@@ -89,7 +89,7 @@ export function createApp(options: {
     COMMIT;
   `)
   if (version < 2) migrateTasks(db)
-  if (version < 3) migrateWorkEvents(db)
+  if (version < 4) migrateWorkEvents(db)
   const tasks = createTaskService(db, { executor: options.agent, ...options.agentLimits, now: options.now })
   const view = createViewService(db)
   const app = express()
