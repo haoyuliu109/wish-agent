@@ -6,11 +6,12 @@
 .brand-mark span { color: #e0a27c; }
 .version-tag { font-size: 11px; color: #727d71; display: flex; align-items: center; gap: 8px; }
 .version-tag > span { width: 6px; height: 6px; background: #b0bd98; border-radius: 50%; }
-main { max-width: 768px; margin: 0 auto; }
+main { max-width: 768px; margin: 0 auto; padding-bottom: 40px; }
 .intro { padding: 65px 0 32px; }
 .eyebrow { color: #77836d; font-size: 11px; letter-spacing: 2px; display: flex; gap: 9px; align-items: center; margin: 0 0 19px; }
 .eyebrow > span { display: inline-block; width: 15px; height: 1px; background: #9cae89; }
 h1 { font-size: clamp(32px, 4.5vw, 48px); font-weight: 550; letter-spacing: -1.8px; line-height: 1.45; margin: 0 0 18px; }
+.intro--auth h1 { font-size: clamp(18px, 5.5vw, 44px); letter-spacing: -.6px; white-space: nowrap; margin-bottom: 0; }
 .title-accent { color: #6d855e; }
 .intro-copy { margin: 0; color: #7a8379; font-size: 13px; line-height: 1.95; }
 .workspace { border: 1px solid #d8dfd1; border-radius: 16px; background: #fffef9; box-shadow: 0 8px 30px #2c4b3410; overflow: hidden; }
@@ -43,13 +44,6 @@ textarea:focus-visible { outline-offset: -5px; }
 .entries li { display: flex; align-items: baseline; gap: 13px; padding: 15px 0; border-bottom: 1px solid #e0e5da; }
 .entry-type { flex-shrink: 0; font-size: 10px; color: #7d8e72; background: #e9eee0; padding: 3px 8px; border-radius: 4px; }
 .entries li p { margin: 0; font-size: 13px; color: #4d6250; white-space: pre-wrap; overflow-wrap: anywhere; }
-.future-flow { margin: 34px 0 65px; }
-.flow-heading { display: flex; justify-content: space-between; font-size: 11px; color: #78866d; padding-bottom: 17px; border-bottom: 1px solid #dce2d4; }
-.flow-heading span:last-child { color: #9ba38f; font-size: 10px; }
-.flow-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px; padding-top: 23px; }
-.step-number { font: italic 18px Georgia, serif; color: #a6b08c; }
-.flow-grid h2 { font-size: 13px; font-weight: 500; margin: 8px 0; }
-.flow-grid p { font-size: 11px; line-height: 1.9; color: #8b9482; margin: 0; }
 footer { display: flex; justify-content: space-between; padding: 23px 0; border-top: 1px solid #e2e5db; color: #98a08e; font-size: 10px; }
 @media (max-width: 640px) {
   .page-shell { padding: 0 22px; }
@@ -58,6 +52,7 @@ footer { display: flex; justify-content: space-between; padding: 23px 0; border-
   .brand small { font-size: 9px; }
   .version-tag { font-size: 9px; }
   .intro { padding-top: 43px; }
+  main { padding-bottom: 32px; }
   h1 { letter-spacing: -1px; }
   .desktop-break { display: none; }
   .workspace-top { padding: 14px 14px 6px; }
@@ -65,9 +60,6 @@ footer { display: flex; justify-content: space-between; padding: 23px 0; border-
   textarea { padding: 19px 18px; font-size: 14px; }
   .composer-bottom { padding: 0 15px 15px; }
   .examples { padding: 12px 16px; }
-  .flow-grid { gap: 14px; }
-  .flow-grid p { font-size: 10px; }
-  .future-flow { margin-bottom: 40px; }
 }
 
 .auth-card { background: #fffef9; border: 1px solid #d8dfd1; border-radius: 16px; padding: 26px; }

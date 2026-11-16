@@ -72,10 +72,10 @@ function App() {
       </nav> : <span className="version-tag"><span /> 第一版 · 账号与记录</span>}
     </header>
     <main>
-      <section className="intro" aria-labelledby="page-title">
-        <p className="eyebrow"><span /> 给「以后」，一个开始的机会</p>
-        <h1 id="page-title">{user ? <>想做的事，<br />在合适的时候<span className="title-accent">想起来。</span></> : <>先认识你，<br />再记住你的<span className="title-accent">愿望。</span></>}</h1>
-        <p className="intro-copy">{user ? <>先放下一个愿望。等你有了时间、到了某个地方，<br className="desktop-break" />再把它变成眼前可以迈出的一步。</> : '创建账号，保存你的愿望和情境。个人画像可以先留空，之后再补充。'}</p>
+      <section className={user ? 'intro' : 'intro intro--auth'} aria-labelledby="page-title">
+        {user && <p className="eyebrow"><span /> 给「以后」，一个开始的机会</p>}
+        <h1 id="page-title">{user ? <>想做的事，<br />在合适的时候<span className="title-accent">想起来。</span></> : <>让黑客松成为<span className="title-accent">一种生活习惯</span></>}</h1>
+        {user && <p className="intro-copy">先放下一个愿望。等你有了时间、到了某个地方，<br className="desktop-break" />再把它变成眼前可以迈出的一步。</p>}
       </section>
       {checking ? <p role="status">正在读取账号…</p> : bootError ? <section className="auth-card">
         <p role="alert" className="error-message">{bootError}</p>
@@ -86,14 +86,6 @@ function App() {
           onSaved={updated => { setUser(previous => previous?.id === updated.id ? updated : previous); setShowProfile(false) }} />}
         <WishWorkspace key={'workspace-' + user.id} onExpired={expired} />
       </> : <AuthForm onAuthenticated={authenticated} notice={authNotice} />}
-      <section className="future-flow" aria-label="产品计划中的工作流程">
-        <div className="flow-heading"><span>从想法，到行动</span><span>计划中的体验</span></div>
-        <div className="flow-grid">
-          <article><span className="step-number">01</span><h2>随手记下</h2><p>想学的技能，想买的东西。<br />不必现在就有完整计划。</p></article>
-          <article><span className="step-number">02</span><h2>等一个时机</h2><p>一个小时的空闲，一次出行。<br />说说你现在能做什么。</p></article>
-          <article><span className="step-number">03</span><h2>迈出一小步</h2><p>找回相关愿望，挑一个。<br />带着行动包开始。</p></article>
-        </div>
-      </section>
     </main>
     <footer><span>Wish Agent</span><span>让愿望，有下文。</span></footer>
   </div>
