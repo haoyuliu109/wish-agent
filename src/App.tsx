@@ -5,6 +5,7 @@ import { AuthForm } from './AuthForm.tsx'
 import { ProfileEditor } from './ProfileEditor.tsx'
 import { WishWorkspace } from './WishWorkspace.tsx'
 import { ViewPage } from './ViewPage.tsx'
+import { IdeaGraphPage } from './IdeaGraphPage.tsx'
 import './App.css'
 
 function App() {
@@ -17,14 +18,16 @@ function App() {
   const [logoutBusy, setLogoutBusy] = useState(false)
   const [accountError, setAccountError] = useState('')
   const [view, setView] = useState(window.location.hash === '#/view')
+  const [ideas, setIdeas] = useState(window.location.hash === '#/ideas')
   useEffect(() => {
-    const changed = () => { const toView = window.location.hash === '#/view'; setView(toView); if (toView) setShowProfile(false) }
+    const changed = () => { const toView = window.location.hash === '#/view'; const toIdeas = window.location.hash === '#/ideas'; setView(toView); setIdeas(toIdeas); if (toView || toIdeas) { setShowProfile(false) } }
     window.addEventListener('hashchange', changed)
     return () => window.removeEventListener('hashchange', changed)
   }, [])
   function navigate(toView: boolean) {
     window.location.hash = toView ? '/view' : '/'
     setView(toView)
+    setIdeas(false)
     setShowProfile(false)
   }
 
@@ -48,6 +51,7 @@ function App() {
     setShowProfile(false)
     window.location.hash = '/'
     setView(false)
+    setIdeas(false)
     setAuthNotice('登录已过期，请重新登录。')
   }, [userId])
 
@@ -81,17 +85,17 @@ function App() {
         <span>Wish Agent<small>愿望收集箱</small></span>
       </a>
       {user ? <nav className="account-nav" aria-label="账号">
-        <span className="account-name">{user.username}</span>
-        <button type="button" className="text-button" aria-expanded={showProfile} onClick={() => { if (view) navigate(false); setShowProfile(previous => !previous) }}>个人画像</button>
+        <button type="button" className="text-button" aria-expanded={showProfile} onClick={() => { if (view || ideas) navigate(false); setShowProfile(previous => !previous) }}>个人画像</button>
         <button type="button" className="text-button" aria-current={view ? 'page' : undefined} onClick={() => navigate(true)}>view</button>
+        <button type="button" className="text-button" aria-current={ideas ? 'page' : undefined} onClick={() => { window.location.hash = '/ideas'; setIdeas(true); setView(false); setShowProfile(false) }}>灵感图谱</button>
         <button type="button" className="text-button" disabled={logoutBusy} onClick={logout}>{logoutBusy ? '正在退出…' : '退出登录'}</button>
       </nav> : <span className="version-tag"><span /> 第一版 · 账号与记录</span>}
     </header>
-    <main className={user && view ? 'main--view' : undefined}>
-      <section hidden={!!user && view} className={user ? 'intro' : 'intro intro--auth'} aria-labelledby="page-title">
+    <main className={user && (view || ideas) ? 'main--view' : undefined}>
+      <section hidden={!!user && (view || ideas)} className={user ? 'intro' : 'intro intro--auth'} aria-labelledby="page-title">
         {user && <p className="eyebrow"><span /> 给「以后」，一个开始的机会</p>}
-        <h1 id="page-title">{user ? <>想做的事，<br />在合适的时候<span className="title-accent">想起来。</span></> : <>让黑客松成为<span className="title-accent">一种生活习惯</span></>}</h1>
-        {user && <p className="intro-copy">先放下一个愿望。等你有了时间、到了某个地方，<br className="desktop-break" />再把它变成眼前可以迈出的一步。</p>}
+        <h1 id="page-title">让黑客松成为<span className="title-accent">一种生活习惯</span></h1>
+        {user && <p className="intro-copy">把想做的事一起记下。等你有了时间、到了某个地方，<br className="desktop-break" />再把它变成眼前可以迈出的一步。</p>}
       </section>
       {checking ? <p role="status">正在读取账号…</p> : bootError ? <section className="auth-card">
         <p role="alert" className="error-message">{bootError}</p>
@@ -99,9 +103,10 @@ function App() {
       </section> : user ? <>
         {accountError && <p className="error-message" role="alert">{accountError}</p>}
         {showProfile && <ProfileEditor key={'profile-' + user.id} user={user} onExpired={expired} onClose={() => setShowProfile(false)}
-          onSaved={updated => { setUser(previous => previous?.id === updated.id ? updated : previous); setShowProfile(false) }} />}
-        <div hidden={view}><WishWorkspace key={'workspace-' + user.id} onExpired={expired} active={!view} /></div>
+          onSaved={updated => { setUser(previous => previous?.id === updated.id ? updated : previous) }} />}
+        <div hidden={view || ideas}><WishWorkspace key={'workspace-' + user.id} accountId={user.id} onExpired={expired} active={!view && !ideas} /></div>
         {view && <ViewPage key={'view-' + user.id} onExpired={expired} onBack={() => navigate(false)} />}
+        {ideas && <IdeaGraphPage key={'ideas-' + user.id} onExpired={expired} onBack={() => navigate(false)} />}
       </> : <AuthForm onAuthenticated={authenticated} notice={authNotice} />}
     </main>
     <footer><span>Wish Agent</span><span>让愿望，有下文。</span></footer>

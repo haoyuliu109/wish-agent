@@ -9,9 +9,10 @@
     "dev:server": "node --env-file-if-exists=.env --watch server/index.ts",
     "start": "node --env-file-if-exists=.env server/index.ts",
     "build": "tsc -b && tsc -p tsconfig.server.json && vite build",
-    "test": "node --test --test-concurrency=1 server/app.test.ts server/agent/*.test.ts tests/frontend.test.mjs",
+    "test": "node --test --test-concurrency=1 server/app.test.ts server/agent/*.test.ts tests/*.test.mjs",
     "lint": "oxlint",
     "agent:smoke": "node --env-file-if-exists=.env server/agent/smoke.ts",
+    "batch:smoke": "node --env-file-if-exists=.env server/agent/batch-smoke.ts",
     "preview": "vite preview"
   },
   "dependencies": {

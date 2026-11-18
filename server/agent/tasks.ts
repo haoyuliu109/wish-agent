@@ -1,13 +1,17 @@
 import { randomUUID } from 'node:crypto'
+import { defaultTimeouts } from '../../shared/timeouts.ts'
 import type { DatabaseSync } from 'node:sqlite'
-import type { AgentPlan, AgentPlanResponse, AgentQuestion, AgentStatus, Profile, Source } from '../../shared/types.ts'
+import { emptyProfile, type AgentPlan, type AgentPlanResponse, type AgentQuestion, type AgentStatus, type Profile, type ProfileKey, type Source, type MemoryStatus } from '../../shared/types.ts'
 import { AgentError, type AgentExecutor, type AgentInput, type AgentUpdate, type Usage } from './contracts.ts'
 import { appendWorkEvent, workTransaction } from './events.ts'
+import { noMatchingPlan, situationSnapshot, wishMemory, type TaskProfile } from './situation.ts'
+import type { MemoryService } from './memory.ts'
 
 type TaskRow = {
   id: string; entry_id: number; user_id: number; status: AgentStatus; stage: string; message: string
   profile: string; plan: string | null; question: string | null; reply: string | null
   progress: string; sources: string; usage: string
+  memory_status: string | null; memory_eligible: number
 }
 export class TaskError extends Error {
   status: number
@@ -40,6 +44,7 @@ const activeStatuses = new Set<AgentStatus>(['queued', 'running', 'waiting_user'
 
 export function createTaskService(db: DatabaseSync, options: {
   executor?: AgentExecutor
+  memory?: MemoryService
   timeoutMs?: number
   concurrency?: number
   maxModelCalls?: number
@@ -52,8 +57,8 @@ export function createTaskService(db: DatabaseSync, options: {
   let stopping = false
   let scheduled: ReturnType<typeof setTimeout> | undefined
   workTransaction(db, () => {
-    const interrupted = db.prepare("SELECT id FROM agent_tasks WHERE status = 'running'").all()
-    db.prepare("UPDATE agent_tasks SET status = 'queued', stage = '服务重启，等待继续准备', updated_at = ? WHERE status = 'running'").run(now())
+    const interrupted = db.prepare("SELECT id FROM agent_tasks WHERE status IN ('running','waiting_user')").all()
+    db.prepare("UPDATE agent_tasks SET status = 'queued', stage = '服务重启，等待自主准备', question = NULL, reply = NULL, updated_at = ? WHERE status IN ('running','waiting_user')").run(now())
     for (const row of interrupted) appendWorkEvent(db, String(row.id), 'status', { status: 'queued', stage: '服务重启，等待继续准备' }, now())
   })
 
@@ -61,28 +66,39 @@ export function createTaskService(db: DatabaseSync, options: {
     return db.prepare('SELECT * FROM agent_tasks WHERE entry_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1').get(entryId) as TaskRow | undefined
   }
   function owned(entryId: number, userId: number) {
-    const entry = db.prepare("SELECT text FROM entries WHERE id = ? AND user_id = ? AND mode = 'input'").get(entryId, userId)
+    const entry = db.prepare('SELECT text, mode FROM entries WHERE id = ? AND user_id = ?').get(entryId, userId)
     if (!entry) throw new TaskError(404, '未找到这条愿望。')
-    return entry.text as string
+    return { text: String(entry.text), mode: String(entry.mode) }
   }
   function response(entryId: number, row = latest(entryId)): AgentPlanResponse {
     return {
       entryId, taskId: row?.id ?? null,
       status: !executor && (!row || activeStatuses.has(row.status)) ? 'not_connected' : row?.status ?? 'not_connected',
       stage: row?.stage ?? '尚未启动准备',
-      message: !executor ? '模型或搜索服务尚未配置，愿望和已有成果已保留。' : row?.message ?? '',
-      plan: row?.plan ? parse<AgentPlan>(row.plan) : null,
+      message: !executor && row?.status !== 'ready' ? '模型或搜索服务尚未配置，记录和已有成果已保留。' : row?.message ?? '',
+      memory: row?.memory_status ? parse<MemoryStatus>(row.memory_status) : undefined,
+      plan: row?.plan ? options.memory?.references(row.user_id, parse<AgentPlan>(row.plan)) ?? parse<AgentPlan>(row.plan) : null,
       question: row?.question ? parse<AgentQuestion>(row.question) : null,
       progress: row ? parse<string[]>(row.progress) : [],
+      sources: row ? parse<Source[]>(row.sources) : [],
     }
   }
   function get(entryId: number, userId: number) { owned(entryId, userId); return response(entryId) }
   function create(entryId: number, userId: number, profile: Profile) {
     const id = randomUUID()
+    const entry = owned(entryId, userId)
+    const situation = entry.mode === 'output' ? situationSnapshot(db, userId) : null
+    const noHistory = situation?.wishes.length === 0
+    const snapshot: TaskProfile = situation ? { profile, situation } : profile
+    const status = noHistory ? 'ready' : executor ? 'queued' : 'not_connected'
+    const stage = noHistory ? '还没有可匹配的愿望' : executor ? '等待 Agent 安排行动' : '服务尚未配置'
     workTransaction(db, () => {
-      db.prepare(`INSERT INTO agent_tasks(id, entry_id, user_id, status, stage, profile, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, entryId, userId, executor ? 'queued' : 'not_connected', executor ? '等待开始准备' : '服务尚未配置', JSON.stringify(profile), now(), now())
-      appendWorkEvent(db, id, 'created', { status: executor ? 'queued' : 'not_connected', stage: executor ? '等待开始准备' : '服务尚未配置' }, now())
+      const sources = [...new Map((situation?.wishes.flatMap(wish => wish.plan?.sources ?? []) ?? []).map(source => [source.url, source])).values()]
+      const plan = noHistory ? noMatchingPlan(false) : null
+      db.prepare(`INSERT INTO agent_tasks(id, entry_id, user_id, status, stage, profile, sources, plan, created_at, updated_at, memory_eligible)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, entryId, userId, status, stage, JSON.stringify(snapshot), JSON.stringify(sources), plan ? JSON.stringify(plan) : null, now(), now(), 1)
+      appendWorkEvent(db, id, 'created', { status, stage }, now())
+      if (plan) appendWorkEvent(db, id, 'plan', { plan }, now())
     })
   }
   function run(entryId: number, userId: number, profile: Profile, expectedTaskId: unknown) {
@@ -124,7 +140,7 @@ export function createTaskService(db: DatabaseSync, options: {
         db.prepare("UPDATE agent_tasks SET status = 'cancelled', stage = '准备已取消', updated_at = ? WHERE id = ?").run(now(), row.id)
         appendWorkEvent(db, row.id, 'status', { status: 'cancelled', stage: '准备已取消' }, now())
       })
-      running.get(row.id)?.controller.abort(new AgentError('准备已取消。'))
+      running.get(row.id)?.controller.abort(new AgentError('准备已取消。', 'cancelled'))
     }
     return response(entryId)
   }
@@ -136,7 +152,7 @@ export function createTaskService(db: DatabaseSync, options: {
     if (event.consume) {
       usage[event.consume]++
       const max = event.consume === 'model' ? options.maxModelCalls ?? 12 : options.maxWebCalls ?? 8
-      if (usage[event.consume] > max) throw new AgentError('已达到本轮' + (event.consume === 'model' ? '模型' : '联网') + '调用上限，已有成果已保留。')
+      if (usage[event.consume] > max) throw new AgentError('已达到本轮' + (event.consume === 'model' ? '模型' : '联网') + '调用上限。', event.consume === 'model' ? 'model_limit' : 'web_limit')
     }
     const progress = parse<string[]>(row.progress)
     const changedNote = event.note && progress.at(-1) !== event.note.slice(0, 300)
@@ -155,25 +171,56 @@ export function createTaskService(db: DatabaseSync, options: {
   }
   async function execute(row: TaskRow, controller: AbortController) {
     const signal = controller.signal
-    const timer = setTimeout(() => controller.abort(new AgentError('准备超时，已有成果已保留，可以重新运行。')), options.timeoutMs ?? 180000)
+    let rejectAbort: (() => void) | undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      const wish = owned(row.entry_id, row.user_id)
-      const input: AgentInput = { taskId: row.id, wish, profile: parse<Profile>(row.profile),
+      const entry = owned(row.entry_id, row.user_id)
+      const snapshot = parse<TaskProfile>(row.profile)
+      let profileFields: AgentInput['profileFields'] = []
+      let profile = 'situation' in snapshot ? snapshot.profile : snapshot
+      if (options.memory) {
+        const reply = row.reply ? parse<{ questionId: string; text: string }>(row.reply) : null
+        const batch = db.prepare(`SELECT b.id, b.text FROM wish_batches b JOIN wish_batch_entries e ON e.batch_id = b.id
+          WHERE e.entry_id = ? AND b.user_id = ?`).get(row.entry_id, row.user_id)
+        const sourceId = reply ? 'answer:' + row.id + ':' + reply.questionId : batch ? 'batch:' + batch.id : 'entry:' + row.entry_id
+        const currentText = reply?.text ?? (batch ? String(batch.text) : entry.text)
+        let prepared
+        // Batch extraction is already finished by the scheduler, including failed attempts.
+        // Child plans only load memory, so one submission never triggers repeated extraction.
+        try { prepared = await options.memory.prepare(row.user_id, sourceId, currentText, !batch && (!!row.memory_eligible || !!reply), signal) }
+        catch { signal.throwIfAborted(); prepared = { facts: [], profile: emptyProfile(), status: { load: 'failed', save: 'failed' } as MemoryStatus } }
+        signal.throwIfAborted()
+        profileFields = prepared.facts.map(({ id, key, version }) => ({ id, field: key as ProfileKey, version }))
+        profile = prepared.profile
+        db.prepare('UPDATE agent_tasks SET memory_status = ? WHERE id = ?').run(JSON.stringify(prepared.status), row.id)
+      }
+      // Profile preparation has its own deadline; reserve the full budget for the executor.
+      timer = setTimeout(() => controller.abort(new AgentError('准备超时，可以重新运行。', 'timeout')), options.timeoutMs ?? defaultTimeouts.agent)
+      const input: AgentInput = { taskId: row.id, wish: entry.text, profile, profileFields,
+        ...('situation' in snapshot ? { situation: snapshot.situation, wishMemory: wishMemory(db, row.user_id) } : { background: true }),
         reply: row.reply ? parse(row.reply) : null, plan: row.plan ? parse(row.plan) : null,
         sources: parse(row.sources), usage: parse(row.usage) }
-      const result = await executor!.run(input, event => update(row.id, signal, event), signal)
+      const checked = (plan: AgentPlan): AgentPlan => !plan.memoryReferences ? plan : { ...plan,
+        memoryReferences: plan.memoryReferences.filter((ref, index, refs) =>
+          profileFields.some(field => field.id === ref.id && field.version === ref.version) && refs.findIndex(item => item.id === ref.id) === index)
+          .map(ref => ({ id: ref.id, version: ref.version })) }
+      const aborted = new Promise<never>((_resolve, reject) => {
+        rejectAbort = () => reject(signal.reason)
+        signal.addEventListener('abort', rejectAbort, { once: true })
+        if (signal.aborted) rejectAbort()
+      })
+      const result = await Promise.race([
+        executor!.run(input, event => update(row.id, signal, event.plan ? { ...event, plan: checked(event.plan) } : event), signal), aborted,
+      ])
+      if (result.status !== 'ready') throw new AgentError('Agent 未自主交付计划；未知条件应写入假设与限制，不应等待用户回答。', 'no_delivery')
+      result.plan = checked(result.plan)
       signal.throwIfAborted()
       workTransaction(db, () => {
-        if (result.status === 'ready') {
-          const current = db.prepare('SELECT plan FROM agent_tasks WHERE id = ?').get(row.id)
-          if (current?.plan !== JSON.stringify(result.plan)) appendWorkEvent(db, row.id, 'plan', { plan: result.plan }, now())
-        } else appendWorkEvent(db, row.id, 'question', { question: result.question }, now())
-        db.prepare(`UPDATE agent_tasks SET status = ?, stage = ?, plan = ?, question = ?, reply = NULL, message = '', updated_at = ?
-          WHERE id = ? AND status = 'running'`)
-          .run(result.status, result.status === 'ready' ? '准备完成，接下来交给你' : '需要你补充信息',
-            result.status === 'ready' ? JSON.stringify(result.plan) : (db.prepare('SELECT plan FROM agent_tasks WHERE id = ?').get(row.id)!.plan as string | null),
-            result.status === 'waiting_user' ? JSON.stringify(result.question) : null, now(), row.id)
-        appendWorkEvent(db, row.id, 'status', { status: result.status, stage: result.status === 'ready' ? '准备完成，接下来交给你' : '需要你补充信息' }, now())
+        const current = db.prepare('SELECT plan FROM agent_tasks WHERE id = ?').get(row.id)
+        if (current?.plan !== JSON.stringify(result.plan)) appendWorkEvent(db, row.id, 'plan', { plan: result.plan }, now())
+        db.prepare(`UPDATE agent_tasks SET status = 'ready', stage = '准备完成，接下来交给你', plan = ?, question = NULL, reply = NULL, message = '', updated_at = ?
+          WHERE id = ? AND status = 'running'`).run(JSON.stringify(result.plan), now(), row.id)
+        appendWorkEvent(db, row.id, 'status', { status: 'ready', stage: '准备完成，接下来交给你' }, now())
       })
     } catch (error) {
       const reason = signal.aborted ? signal.reason : error
@@ -183,14 +230,15 @@ export function createTaskService(db: DatabaseSync, options: {
           .run(stopping ? 'queued' : 'failed', stopping ? '服务停止，稍后继续' : '准备中断', stopping ? '' : message, now(), row.id)
         if (changed.changes) appendWorkEvent(db, row.id, 'status', { status: stopping ? 'queued' : 'failed', stage: stopping ? '服务停止，稍后继续' : '准备中断', message: stopping ? '' : message }, now())
       })
-    } finally { clearTimeout(timer); running.delete(row.id); kick() }
+    } finally { clearTimeout(timer); if (rejectAbort) signal.removeEventListener('abort', rejectAbort); running.delete(row.id); kick() }
   }
   function kick() {
     if (stopping || !executor || scheduled) return
     scheduled = setTimeout(() => {
       scheduled = undefined
       while (!stopping && running.size < (options.concurrency ?? 1)) {
-        const row = db.prepare("SELECT * FROM agent_tasks WHERE status = 'queued' ORDER BY created_at, rowid LIMIT 1").get() as TaskRow | undefined
+        const row = db.prepare(`SELECT t.* FROM agent_tasks t JOIN entries e ON e.id=t.entry_id
+          WHERE t.status = 'queued' AND NOT EXISTS (SELECT 1 FROM wish_batch_entries be JOIN wish_batches b ON b.id = be.batch_id WHERE be.entry_id = e.id AND b.profile_step IN ('pending','running')) ORDER BY CASE WHEN e.mode='output' THEN 0 ELSE 1 END, t.created_at, t.rowid LIMIT 1`).get() as TaskRow | undefined
         if (!row) break
         workTransaction(db, () => {
           db.prepare("UPDATE agent_tasks SET status = 'running', stage = '正在理解目标并准备', updated_at = ? WHERE id = ?").run(now(), row.id)

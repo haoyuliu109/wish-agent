@@ -15,9 +15,9 @@ async function fixture(options: Partial<Parameters<typeof createApp>[0]> = {}) {
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('Missing test server address')
   return {
-    async request(path: string, method = 'GET', body?: unknown, cookie?: string, origin = 'http://127.0.0.1:5173') {
+    async request(path: string, method = 'GET', body?: unknown, cookie?: string, origin = 'http://127.0.0.1:5173', extraHeaders: Record<string, string> = {}) {
       const response = await fetch('http://127.0.0.1:' + address.port + '/api' + path, {
-        method, headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), Origin: origin, ...(cookie ? { Cookie: cookie } : {}) },
+        method, headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), Origin: origin, ...(cookie ? { Cookie: cookie } : {}), ...extraHeaders },
         body: body === undefined ? undefined : JSON.stringify(body),
       })
       const data = (response.status === 204 ? {} : await response.json()) as { user: User; entry: Entry; entries: Entry[]; error?: string }
@@ -34,10 +34,11 @@ test('注册、用户名规范化、可选画像与输入校验', async () => {
     const registered = await f.request('/auth/register', 'POST', signup(' Alice '))
     assert.equal(registered.status, 201)
     assert.equal(registered.data.user.username, 'Alice')
-    assert.deepEqual(registered.data.user.profile, { occupation: '', interests: '', goals: '', preferences: '' })
+    assert.deepEqual(registered.data.user.profile, { occupation: '', skills: '', interests: '', goals: '', preferences: '' })
     assert.equal('password_hash' in registered.data.user, false)
     assert.match(registered.setCookie!, /HttpOnly/)
     assert.match(registered.setCookie!, /SameSite=Strict/i)
+    assert.doesNotMatch(registered.setCookie!, /; Secure(?:;|$)/i)
     assert.match(registered.setCookie!, /Max-Age=604800/)
     assert.equal((await f.request('/auth/me', 'GET', undefined, registered.cookie)).data.user.id, registered.data.user.id)
     assert.equal((await f.request('/auth/register', 'POST', signup('alice'))).status, 409)
@@ -108,7 +109,7 @@ test('计划预留接口仅允许读取自己的输入愿望，返回待接入�
     assert.equal('plan' in response.data && response.data.plan, null)
     assert.equal((await f.request(path, 'GET', undefined, bob.cookie)).status, 404)
     assert.equal((await f.request(path)).status, 401)
-    assert.equal((await f.request('/entries/' + context.data.entry.id + '/plan', 'GET', undefined, alice.cookie)).status, 404)
+    assert.equal((await f.request('/entries/' + context.data.entry.id + '/plan', 'GET', undefined, alice.cookie)).status, 200)
     assert.equal((await f.request('/entries/99999/plan', 'GET', undefined, alice.cookie)).status, 404)
     assert.equal((await f.request('/entries/invalid/plan', 'GET', undefined, alice.cookie)).status, 400)
     assert.equal((await f.request('/entries', 'GET', undefined, alice.cookie)).data.entries.length, 2)
@@ -159,4 +160,40 @@ test('写请求来源、限流和参数化查询', async () => {
     assert.equal((await f.request('/auth/login', 'POST', { username: sqlLikeName, password: signup().password })).status, 429)
     assert.equal((await f.request('/entries', 'GET', undefined, first.cookie)).status, 200)
   } finally { await f.close() }
+})
+
+test('线上来源白名单与 HTTPS 会话在注册、登录、退出时一致生效', async () => {
+  const origin = 'https://wish-agent.example'
+  const f = await fixture({ allowedOrigins: [origin], secureCookies: true })
+  try {
+    assert.equal((await f.request('/health')).status, 200)
+    assert.equal((await f.request('/auth/register', 'POST', signup('blocked'))).status, 403)
+    assert.equal((await f.request('/auth/register', 'POST', signup('blocked'), undefined, 'https://untrusted.example')).status, 403)
+    const registered = await f.request('/auth/register', 'POST', signup('cloud-user'), undefined, origin)
+    assert.equal(registered.status, 201)
+    assert.match(registered.setCookie!, /; Secure(?:;|$)/i)
+    const loggedIn = await f.request('/auth/login', 'POST', signup('cloud-user'), registered.cookie, origin)
+    assert.equal(loggedIn.status, 200)
+    assert.match(loggedIn.setCookie!, /; Secure(?:;|$)/i)
+    assert.equal((await f.request('/auth/me', 'GET', undefined, loggedIn.cookie, origin)).status, 200)
+    const loggedOut = await f.request('/auth/logout', 'POST', {}, loggedIn.cookie, origin)
+    assert.equal(loggedOut.status, 204)
+    assert.match(loggedOut.setCookie!, /; Secure(?:;|$)/i)
+    assert.equal((await f.request('/auth/me', 'GET', undefined, loggedIn.cookie, origin)).status, 401)
+  } finally { await f.close() }
+})
+
+test('明确配置前置代理后按转发的客户端 IP 分别限流，默认不信任转发头', async () => {
+  const proxied = await fixture({ trustProxyHops: 1, rateLimitMax: 1 })
+  const local = await fixture({ rateLimitMax: 1 })
+  try {
+    const register = (f: typeof proxied, username: string, ip: string) => f.request(
+      '/auth/register', 'POST', signup(username), undefined, undefined, { 'X-Forwarded-For': ip },
+    )
+    assert.equal((await register(proxied, 'proxy-one', '192.0.2.1')).status, 201)
+    assert.equal((await register(proxied, 'proxy-two', '192.0.2.2')).status, 201)
+    assert.equal((await register(proxied, 'proxy-three', '192.0.2.1')).status, 429)
+    assert.equal((await register(local, 'local-one', '192.0.2.3')).status, 201)
+    assert.equal((await register(local, 'local-two', '192.0.2.4')).status, 429)
+  } finally { await proxied.close(); await local.close() }
 })

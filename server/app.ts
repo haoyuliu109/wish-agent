@@ -3,11 +3,17 @@ import { DatabaseSync } from 'node:sqlite'
 import { randomBytes, createHash, scrypt, timingSafeEqual } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { emptyProfile, profileKeys, type Profile, type User, type Entry } from '../shared/types.ts'
+import { emptyProfile, normalizeProfile, profileKeys, type Profile, type User, type Entry } from '../shared/types.ts'
 import type { AgentExecutor } from './agent/contracts.ts'
 import { createTaskService, migrateTasks, TaskError } from './agent/tasks.ts'
 import { migrateWorkEvents } from './agent/events.ts'
 import { createViewService } from './view.ts'
+import { createBatchService, migrateBatches, migrateBatchProgress, migrateIdeaMarkers } from './batches.ts'
+import type { WishRecognizer } from './agent/recognition.ts'
+import { createMemoryService, migrateMemory, MemoryError, type MemoryExtractor } from './agent/memory.ts'
+import { migrateUnifiedProfile } from './agent/profile.ts'
+import { createIdeaService, migrateIdeas, IdeaError, type IdeaAnalyzer } from './ideas.ts'
+import { workTransaction } from './agent/events.ts'
 
 const cookieName = 'wish_session'
 const sessionDuration = 7 * 24 * 60 * 60 * 1000
@@ -26,7 +32,7 @@ function parseProfile(value: unknown, previous: Profile = emptyProfile()): Profi
   const profile = { ...previous }
   for (const key of profileKeys) {
     if (input[key] === undefined) continue
-    if (typeof input[key] !== 'string' || input[key].length > 1000) throw new HttpError(400, '画像每个字段最多填写 1000 字。')
+    if (typeof input[key] !== 'string' || input[key].length > Math.max(1000, previous[key].length)) throw new HttpError(400, '画像每项最多 1000 字；已有超长内容可以保留或缩短。')
     profile[key] = input[key].trim()
   }
   return profile
@@ -45,27 +51,35 @@ function passwordHash(password: string, salt: string): Promise<Buffer> {
   })
 }
 function digest(token: string) { return createHash('sha256').update(token).digest('hex') }
-function publicUser(row: UserRow): User { return { id: row.id, username: row.username, profile: JSON.parse(row.profile) as Profile } }
+function publicUser(row: UserRow): User { return { id: row.id, username: row.username, profile: normalizeProfile(JSON.parse(row.profile)) } }
 function cookieToken(req: Request) {
   return req.headers.cookie?.split(';').map(item => item.trim()).find(item => item.startsWith(cookieName + '='))?.slice(cookieName.length + 1)
 }
-function setCookie(res: Response, token: string, maxAge: number) {
-  res.cookie(cookieName, token, { httpOnly: true, sameSite: 'strict', secure: false, path: '/api', maxAge })
+function setCookie(res: Response, token: string, maxAge: number, secure: boolean) {
+  res.cookie(cookieName, token, { httpOnly: true, sameSite: 'strict', secure, path: '/api', maxAge })
 }
 
 export function createApp(options: {
   dbPath: string
   allowedOrigins?: string[]
+  secureCookies?: boolean
+  trustProxyHops?: number
   now?: () => number
   rateLimitMax?: number
   agent?: AgentExecutor
+  memoryExtractor?: MemoryExtractor
+  memoryTimeoutMs?: number
+  recognizer?: WishRecognizer
+  recognitionTimeoutMs?: number
+  ideaAnalyzer?: IdeaAnalyzer
+  ideaTimeoutMs?: number
   agentLimits?: { timeoutMs?: number; concurrency?: number; maxModelCalls?: number; maxWebCalls?: number }
 }) {
   if (options.dbPath !== ':memory:') mkdirSync(dirname(options.dbPath), { recursive: true })
   const db = new DatabaseSync(options.dbPath)
   db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;')
   const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
-  if (version > 4) { db.close(); throw new Error('数据库版本高于当前程序支持的版本。') }
+  if (version > 10) { db.close(); throw new Error('数据库版本高于当前程序支持的版本。') }
   if (version === 0) db.exec(`
     BEGIN;
     CREATE TABLE IF NOT EXISTS users (
@@ -90,8 +104,17 @@ export function createApp(options: {
   `)
   if (version < 2) migrateTasks(db)
   if (version < 4) migrateWorkEvents(db)
-  const tasks = createTaskService(db, { executor: options.agent, ...options.agentLimits, now: options.now })
-  const view = createViewService(db)
+  if (version < 5) migrateBatches(db)
+  migrateMemory(db)
+  migrateBatchProgress(db)
+  migrateUnifiedProfile(db)
+  migrateIdeas(db)
+  migrateIdeaMarkers(db)
+  const ideas = createIdeaService(db, { analyzer: options.ideaAnalyzer, timeoutMs: options.ideaTimeoutMs, now: options.now })
+  const memory = createMemoryService(db, { extractor: options.memoryExtractor, timeoutMs: options.memoryTimeoutMs, now: options.now })
+  const tasks = createTaskService(db, { executor: options.agent, memory, ...options.agentLimits, now: options.now })
+  const batches = createBatchService(db, { tasks, memory, ideas, recognizer: options.recognizer, now: options.now, timeoutMs: options.recognitionTimeoutMs })
+  const view = createViewService(db, memory, batches)
   const app = express()
   const now = options.now ?? Date.now
   const origins = new Set(options.allowedOrigins ?? [
@@ -100,13 +123,22 @@ export function createApp(options: {
   ])
   const attempts = new Map<string, { count: number; expires: number }>()
   app.disable('x-powered-by')
+  if (options.trustProxyHops) app.set('trust proxy', options.trustProxyHops)
   app.use('/api', (_req, res, next) => { res.set('Cache-Control', 'no-store'); next() })
+  app.get('/api/health', (_req, res) => { res.json({ status: 'ok' }) })
   app.use('/api', (req, _res, next) => {
     if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
       if (req.headers.origin && !origins.has(req.headers.origin)) throw new HttpError(403, '不允许的请求来源。')
       if (!req.is('application/json')) throw new HttpError(415, '请使用 JSON 格式提交数据。')
     }
     next()
+  })
+  // A migrated field may exceed the ordinary request limit. Bound profile edits
+  // by this account's stored size so existing text can be retained or shortened.
+  app.use(['/api/me/profile', '/api/profile'], (req, res, next) => {
+    if (req.method !== 'PATCH') return next()
+    const user = currentUser(req)
+    express.json({ limit: Math.max(64 * 1024, user.profile.length * 6 + 32768) })(req, res, next)
   })
   app.use(express.json({ limit: '64kb' }))
   app.use(['/api/auth/register', '/api/auth/login'], (req, _res, next) => {
@@ -152,11 +184,12 @@ export function createApp(options: {
     let row: UserRow
     try {
       const result = db.prepare('INSERT INTO users (username, username_key, password_hash, salt, profile) VALUES (?, ?, ?, ?, ?)').run(username, key, hash.toString('hex'), salt, JSON.stringify(profile))
+      memory.initialize(Number(result.lastInsertRowid))
       row = db.prepare('SELECT * FROM users WHERE id = ?').get(result.lastInsertRowid) as UserRow
       token = issueSession(req, row.id)
       db.exec('COMMIT')
     } catch (error) { db.exec('ROLLBACK'); throw error }
-    setCookie(res, token, sessionDuration)
+    setCookie(res, token, sessionDuration, options.secureCookies ?? false)
     res.status(201).json({ user: publicUser(row) })
   })
   app.post('/api/auth/login', async (req, res) => {
@@ -165,21 +198,42 @@ export function createApp(options: {
     const candidate = await passwordHash(password, row?.salt ?? 'missing-user-dummy-salt')
     if (!row || !timingSafeEqual(candidate, Buffer.from(row.password_hash, 'hex'))) throw new HttpError(401, '账号或密码不正确。')
     const token = issueSession(req, row.id)
-    setCookie(res, token, sessionDuration)
+    setCookie(res, token, sessionDuration, options.secureCookies ?? false)
     res.json({ user: publicUser(row) })
   })
   app.post('/api/auth/logout', (req, res) => {
     const token = cookieToken(req)
     if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(digest(token))
-    setCookie(res, '', 0)
+    setCookie(res, '', 0, options.secureCookies ?? false)
     res.status(204).end()
   })
   app.get('/api/auth/me', (req, res) => { res.json({ user: publicUser(currentUser(req)) }) })
   app.patch('/api/profile', (req, res) => {
     const user = currentUser(req)
-    const profile = parseProfile(req.body, publicUser(user).profile)
-    db.prepare('UPDATE users SET profile = ? WHERE id = ?').run(JSON.stringify(profile), user.id)
-    res.json({ user: { ...publicUser(user), profile } })
+    const snapshot = memory.updateProfile(user.id, req.body)
+    res.json({ user: { ...publicUser(user), profile: snapshot.profile } })
+  })
+  app.get('/api/me/profile', (req, res) => {
+    res.json(memory.read(currentUser(req).id))
+  })
+  app.patch('/api/me/profile', (req, res) => {
+    const user = currentUser(req)
+    const body = object(req.body)
+    if (!Number.isSafeInteger(body.revision) || Number(body.revision) < 0) throw new HttpError(400, '请提供当前画像版本。')
+    const snapshot = memory.updateProfile(user.id, body.profile, body.revision)
+    res.json({ ...snapshot, user: { ...publicUser(user), profile: snapshot.profile } })
+  })
+  app.patch('/api/me/profile/facts/:id', (req, res) => {
+    currentUser(req)
+    res.status(410).json({ error: '个人记忆已整合到个人画像，请刷新页面后编辑画像。' })
+  })
+  app.delete('/api/me/profile/facts/:id', (req, res) => {
+    currentUser(req)
+    res.status(410).json({ error: '个人记忆已整合到个人画像，请刷新页面后编辑画像。' })
+  })
+  app.delete('/api/me/profile', (req, res) => {
+    memory.remove(currentUser(req).id)
+    res.status(204).end()
   })
   function entryResult(row: { id: number; mode: Entry['mode']; text: string; created_at: number }): Entry {
     return { id: row.id, mode: row.mode, text: row.text, createdAt: new Date(row.created_at).toISOString() }
@@ -221,6 +275,20 @@ export function createApp(options: {
     const rows = db.prepare('SELECT id, mode, text, created_at FROM entries WHERE user_id = ? ORDER BY created_at DESC, id DESC').all(user.id)
     res.json({ entries: rows.map(row => entryResult(row as Parameters<typeof entryResult>[0])) })
   })
+  app.post('/api/wish-batches', (req, res) => {
+    const user = currentUser(req)
+    const body = object(req.body)
+    res.status(202).json({ batch: batches.create(user.id, body.text, body.requestId, publicUser(user).profile) })
+  })
+  app.get('/api/wish-batches', (req, res) => {
+    res.json(batches.list(currentUser(req).id, req.query.cursor))
+  })
+  app.get('/api/wish-batches/:batchId', (req, res) => {
+    res.json({ batch: batches.get(String(req.params.batchId), currentUser(req).id) })
+  })
+  app.post('/api/wish-batches/:batchId/retry', (req, res) => {
+    res.status(202).json({ batch: batches.retry(String(req.params.batchId), currentUser(req).id) })
+  })
   app.post('/api/entries', (req, res) => {
     const user = currentUser(req)
     const input = object(req.body)
@@ -233,15 +301,49 @@ export function createApp(options: {
     try {
       const result = db.prepare('INSERT INTO entries (user_id, mode, text, created_at) VALUES (?, ?, ?, ?)').run(user.id, input.mode, text, time)
       entryId = Number(result.lastInsertRowid)
-      if (input.mode === 'input') tasks.create(entryId, user.id, publicUser(user).profile)
+      tasks.create(entryId, user.id, publicUser(user).profile)
       db.exec('COMMIT')
     } catch (error) { db.exec('ROLLBACK'); throw error }
     tasks.kick()
     res.status(201).json({ entry: entryResult({ id: entryId, mode: input.mode, text, created_at: time }) })
   })
+  app.get('/api/ideas', (req, res) => { res.json(ideas.graph(currentUser(req).id)) })
+  app.post('/api/ideas', (req, res) => {
+    res.status(201).json({ idea: ideas.create(currentUser(req).id, req.body) })
+  })
+  app.post('/api/ideas/import', (req, res) => {
+    res.status(201).json({ idea: ideas.importEntry(currentUser(req).id, object(req.body).entryId) })
+  })
+  app.post('/api/ideas/plan', (req, res) => {
+    const user = currentUser(req)
+    const input = ideas.planInput(user.id, req.body)
+    const entryId = input.previousEntryId ?? workTransaction(db, () => {
+      const result = db.prepare("INSERT INTO entries(user_id,mode,text,created_at) VALUES(?,'input',?,?)").run(user.id, input.prompt, now())
+      const id = Number(result.lastInsertRowid)
+      tasks.create(id, user.id, publicUser(user).profile)
+      // Quoted inspiration is source material, never a new autobiographical statement.
+      db.prepare('UPDATE agent_tasks SET memory_eligible=0 WHERE entry_id=? AND user_id=?').run(id, user.id)
+      db.prepare('INSERT INTO idea_plan_requests VALUES(?,?,?,?)').run(user.id, input.requestId, id, input.payload)
+      return id
+    })
+    tasks.kick()
+    res.status(202).json({ entryId })
+  })
+  app.post('/api/ideas/:id/analyze', (req, res) => {
+    ideas.retry(currentUser(req).id, String(req.params.id))
+    res.status(202).json({ status: 'queued' })
+  })
+  app.patch('/api/idea-edges/:id', (req, res) => {
+    ideas.edge(currentUser(req).id, String(req.params.id), object(req.body).status)
+    res.status(204).end()
+  })
+  app.delete('/api/ideas/:id', (req, res) => {
+    ideas.remove(currentUser(req).id, String(req.params.id))
+    res.status(204).end()
+  })
   app.use('/api', (_req, res) => { res.status(404).json({ error: '接口不存在。' }) })
   const errors: ErrorRequestHandler = (error: unknown, _req, res, _next) => {
-    if (error instanceof HttpError || error instanceof TaskError) { res.status(error.status).json({ error: error.message }); return }
+    if (error instanceof HttpError || error instanceof TaskError || error instanceof MemoryError || error instanceof IdeaError) { res.status(error.status).json({ error: error.message }); return }
     if (error && typeof error === 'object' && 'status' in error && (error.status === 400 || error.status === 413)) {
       res.status(error.status).json({ error: error.status === 413 ? '提交的数据过大。' : 'JSON 数据格式不正确。' })
       return
@@ -251,5 +353,5 @@ export function createApp(options: {
     res.status(500).json({ error: '暂时无法完成操作，请稍后重试。' })
   }
   app.use(errors)
-  return { app, close: async () => { await tasks.close(); db.close() } }
+  return { app, close: async () => { await ideas.close(); await batches.close(); await tasks.close(); db.close() } }
 }

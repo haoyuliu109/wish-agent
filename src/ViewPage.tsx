@@ -5,7 +5,7 @@ import { PlanResult } from './AgentPlanPanel.tsx'
 import { agentStatusLabels, safeLink } from './agentPresentation.ts'
 
 const time = (value: string) => new Date(value).toLocaleString('zh-CN')
-const userLabels = { input: '输入愿望', output: '输出情境', answer: '补充回答' }
+const userLabels = { input: '输入愿望', output: '输出情境', answer: '补充回答', batch: '批量愿望原文' }
 const eventLabels = { created: '创建任务', status: '状态变化', progress: '实际处理', source: '找到资料', plan: '保存成果', question: '提出追问', answer: '收到回答' }
 
 function useRecords<T extends { id: string } | { taskId: string }>(path: string, onExpired: () => void) {
@@ -82,6 +82,11 @@ export function ViewPage({ onExpired, onBack }: { onExpired: () => void; onBack:
           <p className="view-excerpt">{item.text}</p>
           <details><summary>展开用户详情</summary><p className="view-text">{item.text}</p>
             {item.question && <p className="view-text">追问：{item.question}</p>}
+            {item.batch && <>
+              {item.batch.error && <p className="error-message">拆分：{item.batch.error}</p>}
+              {item.batch.memoryError && <p className="error-message">{item.batch.memoryError}</p>}
+              {!!item.batch.entries.length && <ol>{item.batch.entries.map(entry => <li key={entry.id}>{entry.text}</li>)}</ol>}
+            </>}
             {item.kind === 'output' && <p className="form-description">输出提示词：上述情境原文。尚未产生 Agent 输出。</p>}
             {item.kind === 'input' && !item.taskId && <p className="form-description">尚未关联 Agent 任务。</p>}
           </details>

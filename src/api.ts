@@ -1,4 +1,5 @@
 import { type AgentPlanResponse } from '../shared/types.ts'
+import { defaultTimeouts } from '../shared/timeouts.ts'
 
 export class ApiError extends Error {
   status: number
@@ -14,7 +15,7 @@ export async function api<T>(path: string, options: { method?: string; body?: un
       cache: 'no-store',
       headers: options.body === undefined ? undefined : { 'Content-Type': 'application/json' },
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
-      signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
+      signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(defaultTimeouts.api)]) : AbortSignal.timeout(defaultTimeouts.api),
     })
   } catch {
     throw new ApiError(0, '无法连接服务，请检查后端是否启动，再重试。')

@@ -15,6 +15,7 @@ async function fixture(dbPath = ':memory:', agent?: AgentExecutor) {
   await once(server, 'listening')
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('No address')
+  let closed = false
   return {
     async request<T>(path: string, cookie?: string, body?: unknown) {
       const res = await fetch('http://127.0.0.1:' + address.port + '/api' + path, {
@@ -23,7 +24,7 @@ async function fixture(dbPath = ':memory:', agent?: AgentExecutor) {
       })
       return { status: res.status, data: (res.status === 204 ? null : await res.json()) as T, cookie: res.headers.get('set-cookie')?.split(';')[0] }
     },
-    async close() { await new Promise<void>(resolve => server.close(() => resolve())); await service.close() },
+    async close() { if (closed) return; closed = true; await new Promise<void>(resolve => server.close(() => resolve())); await service.close() },
   }
 }
 const signup = (username: string) => ({ username, password: 'correct password' })
@@ -55,12 +56,12 @@ test('View 按账号隔离、同时间戳分页、未登录/失效会话及参�
     assert.equal(second.items.length, 4)
     assert.equal(second.nextCursor, null)
     assert.equal(new Set([...first.items, ...second.items].map(item => item.id)).size, 24)
-    assert.ok([...first.items, ...second.items].some(item => item.kind === 'output' && item.taskId === null))
+    assert.ok([...first.items, ...second.items].some(item => item.kind === 'output' && item.taskId !== null))
     const runs = (await f.request<ViewPage<ViewAgentRun>>('/view/agent-runs', alice.cookie)).data
     const more = (await f.request<ViewPage<ViewAgentRun>>('/view/agent-runs?cursor=' + runs.nextCursor, alice.cookie)).data
     assert.equal(runs.items.length, 20)
-    assert.equal(more.items.length, 3)
-    assert.equal(new Set([...runs.items, ...more.items].map(item => item.taskId)).size, 23)
+    assert.equal(more.items.length, 4)
+    assert.equal(new Set([...runs.items, ...more.items].map(item => item.taskId)).size, 24)
     const path = '/view/agent-runs/' + runs.items[0]!.taskId
     assert.equal((await f.request(path)).status, 401)
     assert.equal((await f.request(path, bob.cookie)).status, 404)
@@ -70,50 +71,46 @@ test('View 按账号隔离、同时间戳分页、未登录/失效会话及参�
   } finally { await f.close() }
 })
 
-test('View 记录真实阶段、来源与成果；追问同任务，重跑新任务；只读不重复；重启保留', async () => {
+test('View 记录真实阶段、来源与成果；自主交付，重跑新任务；只读不重复；重启保留', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'wish-view-'))
   const dbPath = join(directory, 'test.sqlite')
   const agent: AgentExecutor = { async run(input, update) {
     update({ stage: '调研中', note: '已整理需求', source: { title: '资料', url: 'https://example.org/guide' }, plan })
     update({ stage: '调研中', note: '已整理需求', source: { title: '资料', url: 'https://example.org/guide' }, plan })
     if (input.wish === '失败任务') throw new AgentError('搜索服务不可用。')
-    return input.reply ? { status: 'ready', plan } : { status: 'waiting_user', question: { id: 'q1', text: '几个人？' } }
+    return { status: 'ready', plan }
   } }
   let f = await fixture(dbPath, agent)
   try {
     const alice = await f.request('/auth/register', undefined, signup('Alice'))
     const entry = await f.request<{ entry: Entry }>('/entries', alice.cookie, { mode: 'input', text: '办读书会' })
     const path = '/entries/' + entry.data.entry.id + '/plan'
-    const waiting = await until(f, path, alice.cookie, 'waiting_user')
+    const waiting = await until(f, path, alice.cookie, 'ready')
     const detailPath = '/view/agent-runs/' + waiting.taskId
     const before = (await f.request<ViewAgentRunDetail>(detailPath, alice.cookie)).data
     assert.equal(before.legacy, false)
     assert.equal(before.events.filter(event => event.kind === 'progress').length, 1)
     assert.equal(before.events.filter(event => event.kind === 'source').length, 1)
     assert.equal(before.events.filter(event => event.kind === 'plan').length, 1)
-    assert.ok(before.events.some(event => event.kind === 'question'))
+    assert.ok(!before.events.some(event => event.kind === 'question'))
     await f.request('/view/user-records', alice.cookie); await f.request('/view/agent-runs', alice.cookie)
     assert.deepEqual((await f.request<ViewAgentRunDetail>(detailPath, alice.cookie)).data, before)
-    const reply = { taskId: waiting.taskId, questionId: 'q1', text: '十个人' }
-    await f.request(path + '/reply', alice.cookie, reply)
-    assert.equal((await f.request(path + '/reply', alice.cookie, reply)).status, 409)
-    const ready = await until(f, path, alice.cookie, 'ready')
-    assert.equal(ready.taskId, waiting.taskId)
+    const ready = waiting
     const final = (await f.request<ViewAgentRunDetail>(detailPath, alice.cookie)).data
     assert.equal(final.plan!.body, plan.body)
-    assert.equal(final.answers.length, 1)
-    assert.equal(final.events.filter(event => event.kind === 'answer').length, 1)
+    assert.equal(final.answers.length, 0)
+    assert.equal(final.events.filter(event => event.kind === 'question' || event.kind === 'answer').length, 0)
     const users = (await f.request<ViewPage<ViewUserRecord>>('/view/user-records', alice.cookie)).data.items
-    assert.ok(users.some(item => item.kind === 'answer' && item.text === '十个人' && item.taskId === ready.taskId))
+    assert.ok(users.every(item => item.kind !== 'answer'))
     await f.request(path + '/run', alice.cookie, { taskId: ready.taskId })
-    const rerun = await until(f, path, alice.cookie, 'waiting_user')
+    const rerun = await until(f, path, alice.cookie, 'ready')
     assert.notEqual(rerun.taskId, ready.taskId)
     const updatedUsers = (await f.request<ViewPage<ViewUserRecord>>('/view/user-records', alice.cookie)).data.items
     assert.equal(updatedUsers.find(item => item.kind === 'input')!.taskId, rerun.taskId)
     await f.request(path + '/cancel', alice.cookie, { taskId: rerun.taskId })
     const cancelledPath = '/view/agent-runs/' + rerun.taskId
     const cancelled = (await f.request<ViewAgentRunDetail>(cancelledPath, alice.cookie)).data
-    assert.equal(cancelled.events.at(-1)!.data.status, 'cancelled')
+    assert.equal(cancelled.events.at(-1)!.data.status, 'ready')
     assert.deepEqual((await f.request<ViewAgentRunDetail>(detailPath, alice.cookie)).data, final)
     const failedEntry = await f.request<{ entry: Entry }>('/entries', alice.cookie, { mode: 'input', text: '失败任务' })
     const failed = await until(f, '/entries/' + failedEntry.data.entry.id + '/plan', alice.cookie, 'failed')
@@ -127,7 +124,7 @@ test('View 记录真实阶段、来源与成果；追问同任务，重跑新任
     // Simulate a real v2 database: no audit table, existing tasks/answers remain.
     await f.close()
     const db = new DatabaseSync(dbPath)
-    db.exec('DROP TABLE agent_work_events; PRAGMA user_version = 2;')
+    db.exec('DROP TABLE IF EXISTS wish_batch_entries; DROP TABLE IF EXISTS wish_batches; DROP TABLE agent_work_events; PRAGMA user_version = 2;')
     db.close()
     f = await fixture(dbPath)
     const legacy = (await f.request<ViewAgentRunDetail>(detailPath, alice.cookie)).data
@@ -139,7 +136,7 @@ test('View 记录真实阶段、来源与成果；追问同任务，重跑新任
     // Early v2 installations did not yet have agent_answers.
     await f.close()
     const early = new DatabaseSync(dbPath)
-    early.exec('DROP TABLE agent_work_events; DROP TABLE agent_answers; PRAGMA user_version = 2;')
+    early.exec('DROP TABLE IF EXISTS wish_batch_entries; DROP TABLE IF EXISTS wish_batches; DROP TABLE agent_work_events; DROP TABLE agent_answers; PRAGMA user_version = 2;')
     early.close()
     f = await fixture(dbPath)
     assert.deepEqual((await f.request<ViewAgentRunDetail>(detailPath, alice.cookie)).data.answers, [])
@@ -147,7 +144,7 @@ test('View 记录真实阶段、来源与成果；追问同任务，重跑新任
     // A deployed v3 database can have the event table but be missing agent_answers.
     await f.close()
     const incomplete = new DatabaseSync(dbPath)
-    incomplete.exec('DROP TABLE agent_answers; PRAGMA user_version = 3;')
+    incomplete.exec('DROP TABLE IF EXISTS wish_batch_entries; DROP TABLE IF EXISTS wish_batches; DROP TABLE agent_answers; PRAGMA user_version = 3;')
     const existingEvents = incomplete.prepare('SELECT count(*) AS count FROM agent_work_events').get()!.count
     incomplete.close()
     f = await fixture(dbPath)
@@ -160,7 +157,7 @@ test('View 记录真实阶段、来源与成果；追问同任务，重跑新任
     assert.equal((await f.request('/view/user-records', alice.cookie)).status, 200)
     const upgraded = new DatabaseSync(dbPath, { readOnly: true })
     try {
-      assert.equal(upgraded.prepare('PRAGMA user_version').get()!.user_version, 4)
+      assert.equal(upgraded.prepare('PRAGMA user_version').get()!.user_version, 10)
       assert.equal(upgraded.prepare('SELECT count(*) AS count FROM agent_work_events').get()!.count, existingEvents)
     } finally { upgraded.close() }
   } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }
