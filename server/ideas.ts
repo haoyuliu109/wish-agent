@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
-import { ChatOpenAI } from '@langchain/openai'
+import { ChatOpenAICompletions } from '@langchain/openai'
 import { ideaRelationTypes, type Idea, type IdeaEdge, type IdeaGraph } from '../shared/ideas.ts'
 import type { AgentConfig } from './agent/contracts.ts'
 import { workTransaction } from './agent/events.ts'
@@ -20,8 +20,8 @@ type AnalysisInput = { idea: Pick<Idea, 'id' | 'title' | 'content' | 'tags'>; ca
 export type IdeaAnalyzer = (input: AnalysisInput, signal: AbortSignal) => Promise<unknown>
 
 export function createIdeaAnalyzer(config: Pick<AgentConfig, 'baseURL' | 'model' | 'apiKey'>): IdeaAnalyzer {
-  const model = new ChatOpenAI({ model: config.model, apiKey: config.apiKey, configuration: { baseURL: config.baseURL },
-    useResponsesApi: false, streaming: false, maxRetries: 0, maxTokens: 3000, timeout: 60000 })
+  const model = new ChatOpenAICompletions({ model: config.model, apiKey: config.apiKey, configuration: { baseURL: config.baseURL },
+    streaming: false, maxRetries: 0, maxTokens: 3000, timeout: 60000 })
   const structured = model.bindTools([{ type: 'function', function: { name: 'connect_ideas',
     description: '总结当前灵感，并建议它与已有灵感之间有依据的关系。', parameters: z.toJSONSchema(analysisSchema) } }],
   { tool_choice: { type: 'function', function: { name: 'connect_ideas' } } })

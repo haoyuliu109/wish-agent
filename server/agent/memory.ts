@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { ChatOpenAI } from '@langchain/openai'
+import { ChatOpenAICompletions } from '@langchain/openai'
 import type { AgentConfig } from './contracts.ts'
 import { workTransaction } from './events.ts'
 import { createProfileService, defaultProfileTimeoutMs, ProfileProcessingError, type ProfileExtractor } from './profile.ts'
@@ -55,8 +55,8 @@ export function migrateMemory(db: DatabaseSync) {
 
 export function createMemoryExtractor(config: Pick<AgentConfig, 'model' | 'apiKey' | 'baseURL'>,
   options: { timeoutMs?: number } = {}): MemoryExtractor {
-  const model = new ChatOpenAI({ model: config.model, apiKey: config.apiKey,
-    configuration: { baseURL: config.baseURL }, useResponsesApi: false, streaming: false,
+  const model = new ChatOpenAICompletions({ model: config.model, apiKey: config.apiKey,
+    configuration: { baseURL: config.baseURL }, streaming: false,
     maxRetries: 0, maxTokens: 4096, timeout: Math.max(1, Math.floor((options.timeoutMs ?? defaultProfileTimeoutMs) / 2)) })
   return async (input, signal) => {
     const result = await model.invoke([

@@ -1,7 +1,7 @@
 import { readFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { createDeepAgent, createFilesystemMiddleware, StateBackend } from 'deepagents'
-import { ChatOpenAI } from '@langchain/openai'
+import { ChatOpenAICompletions } from '@langchain/openai'
 import { ToolMessage } from '@langchain/core/messages'
 import { NodeSqliteSaver } from './checkpointer.ts'
 import { createMiddleware, tool, todoListMiddleware } from 'langchain'
@@ -351,9 +351,10 @@ export function createDeepExecutor(config: AgentConfig, checkpointPath: string, 
           return handler(request)
         },
       })
-      const model = new ChatOpenAI({
+      // This gateway speaks Chat Completions; ChatOpenAI can auto-select Responses by model name.
+      const model = new ChatOpenAICompletions({
         model: config.model, apiKey: config.apiKey, configuration: { baseURL: config.baseURL },
-        useResponsesApi: false, streaming: false, maxRetries: 0, maxTokens: 4096, timeout: config.timeoutMs,
+        streaming: false, maxRetries: 0, maxTokens: 4096, timeout: config.timeoutMs,
       })
       const graph = createDeepAgent({
         model, checkpointer, backend, skills: ['/skills/'], tools: [...webTools, savePreparation, finish, ...memoryTools],

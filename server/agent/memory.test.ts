@@ -350,6 +350,7 @@ test('实际模型请求收到最新画像与使用规则；拒绝伪造记忆�
 test('兼容模型提取器发送明确边界并解析真实 JSON 响应', async () => {
   let received: { messages: { role: string; content: string }[] } | undefined
   const server = createServer(async (req, res) => {
+    assert.equal(req.url, '/v1/chat/completions')
     let body = ''
     for await (const chunk of req) body += chunk
     received = JSON.parse(body)
@@ -361,7 +362,7 @@ test('兼容模型提取器发送明确边界并解析真实 JSON 响应', async
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('No address')
   try {
-    const extract = createMemoryExtractor({ model: 'test', apiKey: 'test', baseURL: 'http://127.0.0.1:' + address.port + '/v1' })
+    const extract = createMemoryExtractor({ model: 'gpt-5.2-codex', apiKey: 'test', baseURL: 'http://127.0.0.1:' + address.port + '/v1' })
     assert.deepEqual(await extract({ text: '我熟悉 Python', profile: emptyProfile() }, signal()), { updates: [update()] })
     assert.match(received!.messages[0].content, /禁止推测/)
     assert.deepEqual(JSON.parse(received!.messages[1].content), { text: '我熟悉 Python', profile: emptyProfile() })

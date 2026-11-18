@@ -1,4 +1,4 @@
-import { ChatOpenAI } from '@langchain/openai'
+import { ChatOpenAICompletions } from '@langchain/openai'
 import { z } from 'zod'
 import type { AgentConfig } from './contracts.ts'
 import { defaultTimeouts } from '../../shared/timeouts.ts'
@@ -20,8 +20,8 @@ export const recognitionPrompt = '你负责识别个人愿望，只调用 identi
 
 export function createWishRecognizer(config: Pick<AgentConfig, 'baseURL' | 'model' | 'apiKey'>,
   options: { timeoutMs?: number } = {}): WishRecognizer {
-  const model = new ChatOpenAI({ model: config.model, apiKey: config.apiKey, configuration: { baseURL: config.baseURL },
-    useResponsesApi: false, streaming: false, maxRetries: 0, maxTokens: 6000, timeout: options.timeoutMs ?? defaultTimeouts.recognition })
+  const model = new ChatOpenAICompletions({ model: config.model, apiKey: config.apiKey, configuration: { baseURL: config.baseURL },
+    streaming: false, maxRetries: 0, maxTokens: 6000, timeout: options.timeoutMs ?? defaultTimeouts.recognition })
   // Limits are enforced after parsing so that excess goals are rejected, never silently dropped.
   const responseSchema = z.object({ wishes: z.array(z.string()) })
   const structured = model.bindTools([{ type: 'function', function: { name: 'identify_wishes',

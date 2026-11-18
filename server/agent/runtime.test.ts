@@ -22,6 +22,7 @@ async function modelServer(select: (request: ModelRequest) => ToolSelection | To
   const requests: ModelRequest[] = []
   let calls = 0
   const server = createServer(async (req, res) => {
+    assert.equal(req.url, '/v1/chat/completions', '兼容网关始终使用 Chat Completions，模型名称不得切换接口')
     let body = ''
     for await (const chunk of req) body += chunk
     const request = JSON.parse(body) as ModelRequest
@@ -39,7 +40,7 @@ async function modelServer(select: (request: ModelRequest) => ToolSelection | To
   await once(server, 'listening')
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('No server address')
-  const config: AgentConfig = { baseURL: 'http://127.0.0.1:' + address.port + '/v1', model: 'test-model', apiKey: 'test', tavilyKey: 'test',
+  const config: AgentConfig = { baseURL: 'http://127.0.0.1:' + address.port + '/v1', model: 'gpt-5.2-codex', apiKey: 'test', tavilyKey: 'test',
     timeoutMs: 180000, maxModelCalls: 12, maxWebCalls: 8, concurrency: 1 }
   return { config, requests, close: () => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) }
 }
@@ -382,7 +383,7 @@ test('并行搜索同步预占额度；超出部分不请求、不计数，随�
     if (turns === 1) return Array.from({ length: 10 }, (_, index) => ({ name: 'search_web', args: { query: '资料' + index } }))
     assert.deepEqual(request.tools.map(item => item.function.name).sort(), ['finish_preparation', 'save_preparation'])
     assert.equal(request.messages.filter(message => message.role === 'tool' && message.content?.includes('未执行')).length, 2)
-    assert.match(JSON.stringify(request.messages.find(message => message.role === 'system')!.content), /联网调用 0 次/)
+    assert.match(JSON.stringify(request.messages.find(message => ['system', 'developer'].includes(message.role))!.content), /联网调用 0 次/)
     return { name: 'finish_preparation', args: examplePlan }
   })
   let fetched = 0
@@ -422,7 +423,7 @@ test('模型额度、联网额度或剩余时间接近限制时，只开放收�
   for (const scenario of ['model', 'web', 'time', 'last']) await t.test(scenario, async () => {
     const model = await modelServer(request => {
       assert.ok(!request.tools.some(item => ['search_web', 'read_webpage', 'write_todos'].includes(item.function.name)))
-      const system = JSON.stringify(request.messages.find(message => message.role === 'system')!.content)
+      const system = JSON.stringify(request.messages.find(message => ['system', 'developer'].includes(message.role))!.content)
       assert.match(system, /已进入收尾/)
       if (scenario === 'last') {
         assert.equal(request.tool_choice, 'required')

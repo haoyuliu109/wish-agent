@@ -205,6 +205,7 @@ test('旧数据无损迁移至当前版本，图谱和确认状态跨服务重�
 test('真实模型适配器只提供结构化关联工具，无搜索工具，兼容 SDK 返回结果', async () => {
   let calls = 0
   const server = createServer(async (req, res) => {
+    assert.equal(req.url, '/chat/completions')
     let body = ''; for await (const chunk of req) body += chunk
     const payload = JSON.parse(body)
     assert.deepEqual(payload.tools.map((t: { function: { name: string } }) => t.function.name), ['connect_ideas'])
@@ -218,7 +219,7 @@ test('真实模型适配器只提供结构化关联工具，无搜索工具，�
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('No address')
   try {
-    const run = createIdeaAnalyzer({ baseURL: 'http://127.0.0.1:' + address.port, model: 'test', apiKey: 'private-test-key' })
+    const run = createIdeaAnalyzer({ baseURL: 'http://127.0.0.1:' + address.port, model: 'gpt-5.2-codex', apiKey: 'private-test-key' })
     const result = await run({ idea: { id: 'a', title: '问题生成', content: '根据文章提问', tags: [] }, candidates: [] }, AbortSignal.timeout(5000))
     assert.deepEqual(result, { summary: '短摘要', tags: [], relations: [] }); assert.equal(calls, 1)
   } finally { await new Promise<void>(r => server.close(() => r())) }
