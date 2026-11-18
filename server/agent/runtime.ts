@@ -294,6 +294,14 @@ export function createDeepExecutor(config: AgentConfig, checkpointPath: string, 
           } catch (error) {
             signal.throwIfAborted()
             if (error instanceof AgentError) throw error
+            // Keep provider responses, credentials and task contents out of logs.
+            const details = error && typeof error === 'object' ? error as { status?: unknown; name?: unknown; cause?: { code?: unknown } } : {}
+            const status = typeof details.status === 'number' && Number.isInteger(details.status) && details.status >= 100 && details.status <= 599 ? details.status : undefined
+            const names = ['APIError', 'AuthenticationError', 'BadRequestError', 'APIConnectionError', 'RateLimitError', 'NotFoundError', 'TypeError', 'Error']
+            const networkCodes = ['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN']
+            console.error('Agent model request failed', JSON.stringify({ status,
+              category: names.includes(String(details.name)) ? details.name : 'unknown',
+              networkCode: networkCodes.includes(String(details.cause?.code)) ? details.cause?.code : undefined }))
             return fatal('模型请求失败，请检查接口与工具调用兼容性。', 'model_request')
           }
         },

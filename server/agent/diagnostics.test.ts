@@ -20,7 +20,9 @@ test('真实验收支持场景选择；参数错误和未配置均不调用服�
   assert.ok(![invalid.stdout, invalid.stderr, missing.stdout, missing.stderr].join('').includes('private-'))
 })
 
-test('模型服务错误输出安全分类，不携带原始响应；关闭服务后不遗留连接', async () => {
+test('模型服务错误输出安全分类，不携带原始响应；关闭服务后不遗留连接', async t => {
+  const logs: unknown[][] = []
+  t.mock.method(console, 'error', (...args: unknown[]) => { logs.push(args) })
   let calls = 0
   const server = createServer(async (req, res) => {
     for await (const _chunk of req) { /* Drain the request before responding. */ }
@@ -44,5 +46,8 @@ test('模型服务错误输出安全分类，不携带原始响应；关闭服�
       return true
     })
     assert.equal(calls, 1)
+    assert.equal(logs.length, 1)
+    assert.match(JSON.stringify(logs), /401/)
+    assert.ok(!JSON.stringify(logs).includes('private-'))
   } finally { await executor.close!(); await new Promise<void>(resolve => server.close(() => resolve())) }
 })
