@@ -295,13 +295,19 @@ export function createDeepExecutor(config: AgentConfig, checkpointPath: string, 
             signal.throwIfAborted()
             if (error instanceof AgentError) throw error
             // Keep provider responses, credentials and task contents out of logs.
-            const details = error && typeof error === 'object' ? error as { status?: unknown; name?: unknown; cause?: { code?: unknown } } : {}
+            const details = error && typeof error === 'object' ? error as { status?: unknown; name?: unknown; message?: unknown; stack?: unknown; cause?: { code?: unknown } } : {}
             const status = typeof details.status === 'number' && Number.isInteger(details.status) && details.status >= 100 && details.status <= 599 ? details.status : undefined
             const names = ['APIError', 'AuthenticationError', 'BadRequestError', 'APIConnectionError', 'RateLimitError', 'NotFoundError', 'TypeError', 'Error']
-            const networkCodes = ['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN']
+            const networkCodes = ['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_SOCKET']
+            const reason = ['fetch failed', 'terminated', 'Invalid URL'].find(value => details.message === value)
+            const frames = typeof details.stack === 'string' ? details.stack.split('\n').slice(1).flatMap(line => {
+              const match = line.match(/\/app\/((?:node_modules|server)\/[\w@./-]+):(\d+):(\d+)/)
+              return match ? [match.slice(1).join(':')] : []
+            }).slice(0, 4) : []
             console.error('Agent model request failed', JSON.stringify({ status,
               category: names.includes(String(details.name)) ? details.name : 'unknown',
-              networkCode: networkCodes.includes(String(details.cause?.code)) ? details.cause?.code : undefined }))
+              networkCode: networkCodes.includes(String(details.cause?.code)) ? details.cause?.code : undefined,
+              reason, frames }))
             return fatal('模型请求失败，请检查接口与工具调用兼容性。', 'model_request')
           }
         },
