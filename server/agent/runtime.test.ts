@@ -7,7 +7,8 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { emptyProfile, type AgentPlan, type Source } from '../../shared/types.ts'
 import { AgentError, agentConfig, agentFailure, recognitionTimeoutMs, type AgentConfig, type AgentInput, type AgentUpdate } from './contracts.ts'
-import { createDeepExecutor, publicURL } from './runtime.ts'
+import { createDeepExecutor, publicURL, TaskFileBackend } from './runtime.ts'
+import { StateBackend } from 'deepagents'
 import { createWishRecognizer, wishesSchema } from './recognition.ts'
 
 export const examplePlan: AgentPlan = {
@@ -345,6 +346,34 @@ test('配置与公开来源限制', () => {
 
 const freshInput = (usage = { model: 0, web: 0 }): AgentInput => ({ taskId: 'budget', wish: '准备一份有真实资料的方案',
   profile: emptyProfile(), reply: null, plan: null, sources: [], usage })
+
+test('拒绝服务缓解：隐藏文件搜索工具，伪造调用被拦截，文件后端也不进入匹配依赖', async t => {
+  for (const name of ['glob', 'grep'] as const) await t.test(name, async t => {
+    let matcherCalls = 0
+    t.mock.method(StateBackend.prototype, name, () => { matcherCalls++; throw new Error('不应进入底层匹配器') })
+    const backend = new TaskFileBackend()
+    if (name === 'glob') assert.throws(() => backend.glob('+(*a)', '/'), /文件通配搜索已禁用/)
+    else assert.throws(() => backend.grep('needle', '/', '+(*a)'), /文件内容搜索已禁用/)
+    let turns = 0
+    const draft = { ...examplePlan, sources: [] }
+    const model = await modelServer(request => {
+      const names = request.tools.map(item => item.function.name)
+      assert.ok(!names.includes('glob'))
+      assert.ok(!names.includes('grep'))
+      for (const tool of ['ls', 'read_file', 'write_file', 'edit_file']) assert.ok(names.includes(tool))
+      if (++turns === 1) return { name, args: name === 'glob' ? { pattern: '+(*a)', path: '/' } : { pattern: 'needle', glob: '+(*a)', path: '/' } }
+      assert.ok(request.messages.some(message => message.role === 'tool' && message.content?.includes('文件通配搜索已禁用')))
+      return { name: 'finish_preparation', args: draft }
+    })
+    const executor = createDeepExecutor({ ...model.config, maxWebCalls: 0 }, ':memory:')
+    try {
+      const result = await executor.run({ ...freshInput(), taskId: 'blocked-file-search-' + name }, () => {}, AbortSignal.timeout(10000))
+      assert.equal(result.status, 'ready')
+      assert.equal(matcherCalls, 0)
+      assert.equal(turns, 2)
+    } finally { await executor.close!(); await model.close() }
+  })
+})
 
 test('并行搜索同步预占额度；超出部分不请求、不计数，随后收尾交付', async () => {
   let turns = 0
