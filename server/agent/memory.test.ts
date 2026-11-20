@@ -213,6 +213,7 @@ test('真实接口跨登录保存五字段、409、兼容写入、410、账号�
     let alice = (await f.request('/auth/register', undefined, 'POST', signup('Alice'))).cookie!
     const bob = (await f.request('/auth/register', undefined, 'POST', signup('Bob'))).cookie!
     assert.equal((await f.request('/me/profile')).status, 401)
+    assert.equal((await f.request('/me/profile/update', undefined, 'POST', {})).status, 401)
     const saved = await f.request<{ entry: { id: number } }>('/entries', alice, 'POST', { mode: 'input', text: '我熟悉 Python' })
     const path = '/entries/' + saved.data.entry.id + '/plan'
     const ready = await until(f, path, alice)
@@ -228,8 +229,12 @@ test('真实接口跨登录保存五字段、409、兼容写入、410、账号�
     await f.close(); f = await apiFixture(dbPath, agent, extractor)
     alice = (await f.request('/auth/login', undefined, 'POST', signup('Alice'))).cookie!
     assert.deepEqual((await f.request<ProfileSnapshot>('/me/profile', alice)).data, snapshot)
-    const manual = await f.request<ProfileSnapshot>('/me/profile', alice, 'PATCH', { profile: { skills: '熟练 Python', interests: '摄影', userId: 2 }, revision: snapshot.revision, userId: 2 })
+    const manual = await f.request<ProfileSnapshot>('/me/profile/update', alice, 'POST', { profile: { skills: '熟练 Python', interests: '摄影', userId: 2 }, revision: snapshot.revision, userId: 2 })
     assert.equal(manual.status, 200)
+    assert.deepEqual((await f.request<ProfileSnapshot>('/me/profile', bob)).data.profile, emptyProfile())
+    assert.equal((await f.request('/me/profile/update', alice, 'POST', { profile: { skills: '旧编辑' }, revision: snapshot.revision })).status, 409)
+    assert.equal((await f.request('/me/profile/update', alice, 'POST', { profile: { skills: 'x'.repeat(1001) }, revision: manual.data.revision })).status, 400)
+    assert.equal((await f.request('/me/profile/update', alice, 'POST', { profile: { skills: '' } })).status, 400)
     assert.equal((await f.request('/me/profile', alice, 'PATCH', { profile: { skills: '旧编辑' }, revision: snapshot.revision })).status, 409)
     assert.equal((await f.request('/me/profile', alice, 'PATCH', { profile: { skills: 'x'.repeat(1001) }, revision: manual.data.revision })).status, 400)
     assert.equal((await f.request('/me/profile', alice, 'PATCH', { profile: { skills: '' } })).status, 400)
@@ -301,8 +306,9 @@ test('超长多行旧资料完整迁移去重，真实接口允许保持或缩�
     assert.equal(calls, 0)
     const kept = await f.request<ProfileSnapshot>('/me/profile', cookie, 'PATCH', { revision: snapshot.revision, profile: { skills: long } })
     assert.equal(kept.status, 200); assert.equal(kept.data.profile.skills, long)
-    const shorter = await f.request<ProfileSnapshot>('/me/profile', cookie, 'PATCH', { revision: snapshot.revision, profile: { skills: long.slice(0, -1) } })
+    const shorter = await f.request<ProfileSnapshot>('/me/profile/update', cookie, 'POST', { revision: snapshot.revision, profile: { skills: long.slice(0, -1) } })
     assert.equal(shorter.status, 200); assert.equal(shorter.data.profile.skills, long.slice(0, -1))
+    assert.equal((await f.request('/me/profile/update', cookie, 'POST', { revision: shorter.data.revision, profile: { skills: long } })).status, 400)
     assert.equal((await f.request('/me/profile', cookie, 'PATCH', { revision: shorter.data.revision, profile: { skills: long } })).status, 400)
     await f.close(); f = await apiFixture(dbPath, agent, extractor)
     assert.equal((await f.request<ProfileSnapshot>('/me/profile', cookie)).data.profile.skills, long.slice(0, -1))

@@ -48,7 +48,7 @@ export function ProfileEditor({ user, onSaved, onClose, onExpired }: {
     setPending(true); setError(''); setNotice('')
     const changes = Object.fromEntries(profileKeys.filter(key => profile[key] !== snapshot.profile[key]).map(key => [key, profile[key]]))
     try {
-      const result = await api<ProfileSnapshot>('/me/profile', { method: 'PATCH', body: { profile: changes, revision: snapshot.revision } })
+      const result = await api<ProfileSnapshot>('/me/profile/update', { method: 'POST', body: { profile: changes, revision: snapshot.revision } })
       setSnapshot(result); setProfile(result.profile); setNotice('画像已保存，下一次生成计划时生效。')
       onSaved({ ...user, profile: result.profile })
     } catch (error) { failed(error) } finally { setPending(false) }

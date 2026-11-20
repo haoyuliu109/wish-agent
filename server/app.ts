@@ -1,4 +1,4 @@
-import express, { type ErrorRequestHandler, type Request, type Response } from 'express'
+import express, { type ErrorRequestHandler, type RequestHandler, type Request, type Response } from 'express'
 import { DatabaseSync } from 'node:sqlite'
 import { randomBytes, createHash, scrypt, timingSafeEqual } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
@@ -138,11 +138,12 @@ export function createApp(options: {
   })
   // A migrated field may exceed the ordinary request limit. Bound profile edits
   // by this account's stored size so existing text can be retained or shortened.
-  app.use(['/api/me/profile', '/api/profile'], (req, res, next) => {
-    if (req.method !== 'PATCH') return next()
+  const parseProfileEdit: RequestHandler = (req, res, next) => {
     const user = currentUser(req)
     express.json({ limit: Math.max(64 * 1024, user.profile.length * 6 + 32768) })(req, res, next)
-  })
+  }
+  app.patch(['/api/me/profile', '/api/profile'], parseProfileEdit)
+  app.post('/api/me/profile/update', parseProfileEdit)
   app.use(express.json({ limit: '64kb' }))
   app.use(['/api/auth/register', '/api/auth/login'], (req, _res, next) => {
     if (req.method !== 'POST') return next()
@@ -219,13 +220,15 @@ export function createApp(options: {
   app.get('/api/me/profile', (req, res) => {
     res.json(memory.read(currentUser(req).id))
   })
-  app.patch('/api/me/profile', (req, res) => {
+  function updateProfile(req: Request, res: Response) {
     const user = currentUser(req)
     const body = object(req.body)
     if (!Number.isSafeInteger(body.revision) || Number(body.revision) < 0) throw new HttpError(400, '请提供当前画像版本。')
     const snapshot = memory.updateProfile(user.id, body.profile, body.revision)
     res.json({ ...snapshot, user: { ...publicUser(user), profile: snapshot.profile } })
-  })
+  }
+  app.patch('/api/me/profile', updateProfile)
+  app.post('/api/me/profile/update', updateProfile)
   app.patch('/api/me/profile/facts/:id', (req, res) => {
     currentUser(req)
     res.status(410).json({ error: '个人记忆已整合到个人画像，请刷新页面后编辑画像。' })
@@ -336,9 +339,11 @@ export function createApp(options: {
   app.post('/api/idea-collections', (req, res) => {
     res.status(201).json({ collection: ideas.createCollection(currentUser(req).id, req.body) })
   })
-  app.patch('/api/idea-collections/:id', (req, res) => {
+  function updateIdeaCollection(req: Request, res: Response) {
     res.json({ collection: ideas.updateCollection(currentUser(req).id, String(req.params.id), req.body) })
-  })
+  }
+  app.patch('/api/idea-collections/:id', updateIdeaCollection)
+  app.post('/api/idea-collections/:id/update', updateIdeaCollection)
   app.delete('/api/idea-collections/:id', (req, res) => {
     ideas.removeCollection(currentUser(req).id, String(req.params.id))
     res.status(204).end()
@@ -369,10 +374,12 @@ export function createApp(options: {
     ideas.retry(currentUser(req).id, String(req.params.id))
     res.status(202).json({ status: 'queued' })
   })
-  app.patch('/api/idea-edges/:id', (req, res) => {
+  function updateIdeaEdge(req: Request, res: Response) {
     ideas.edge(currentUser(req).id, String(req.params.id), object(req.body).status)
     res.status(204).end()
-  })
+  }
+  app.patch('/api/idea-edges/:id', updateIdeaEdge)
+  app.post('/api/idea-edges/:id/update', updateIdeaEdge)
   app.delete('/api/ideas/:id', (req, res) => {
     ideas.remove(currentUser(req).id, String(req.params.id))
     res.status(204).end()

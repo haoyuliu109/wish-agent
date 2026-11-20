@@ -43,7 +43,14 @@ test('归档接口：创建和重名校验、范围隔离、移动、改名、�
     assert.ok(scoped.collections.some(item => item.id === collection.id))
     assert.deepEqual((await request('/ideas?collectionId=' + collection.id, other)).data.ideas, [])
     assert.equal((await request('/ideas/' + idea.id + '/move', other, { collectionId: null })).status, 404)
-    assert.equal((await request('/idea-collections/' + collection.id, cookie, { name: '阅读项目' }, 'PATCH')).status, 200)
+    assert.equal((await request('/idea-collections/' + collection.id, cookie, { name: '旧接口改名' }, 'PATCH')).status, 200)
+    const updatePath = '/idea-collections/' + collection.id + '/update'
+    assert.equal((await request(updatePath, undefined, { name: '未登录' })).status, 401)
+    assert.equal((await request(updatePath, other, { name: '越权' })).status, 404)
+    assert.equal((await request(updatePath, cookie, { name: ' ' })).status, 400)
+    const renamed = await request(updatePath, cookie, { name: '阅读项目', description: '通过兼容入口更新' })
+    assert.equal(renamed.status, 200)
+    assert.equal(renamed.data.collection.description, '通过兼容入口更新')
     await close(); close = null
     await start()
     cookie = (await request('/auth/login', undefined, credentials)).cookie

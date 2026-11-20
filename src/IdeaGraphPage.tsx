@@ -335,8 +335,8 @@ export function IdeaGraphPage({ onBack, onExpired }: { onBack: () => void; onExp
               <button className="plan-link" onClick={() => choose(other.id)}>{other.title}</button>
               {edge.type === 'depends_on' && <p className="form-description">{source.title} → 依赖于 → {target.title}</p>}
               <p>{edge.reason}</p><div className="form-actions">
-                {edge.status === 'suggested' && <button disabled={busy} className="text-button" onClick={() => { void mutate(async () => { await api('/idea-edges/' + edge.id, { method: 'PATCH', body: { status: 'confirmed' } }) }) }}>确认关联</button>}
-                <button disabled={busy} className="text-button" onClick={() => { void mutate(async () => { await api('/idea-edges/' + edge.id, { method: 'PATCH', body: { status: 'rejected' } }) }) }}>忽略关联</button>
+                {edge.status === 'suggested' && <button disabled={busy} className="text-button" onClick={() => { void mutate(async () => { await api('/idea-edges/' + edge.id + '/update', { method: 'POST', body: { status: 'confirmed' } }) }) }}>确认关联</button>}
+                <button disabled={busy} className="text-button" onClick={() => { void mutate(async () => { await api('/idea-edges/' + edge.id + '/update', { method: 'POST', body: { status: 'rejected' } }) }) }}>忽略关联</button>
               </div></li>
           })}</ul>
           {confirmDelete === selectedIdea.id ? <div className="idea-delete-confirm"><p>删除这条灵感及其关联？对应的输入愿望会从愿望列表移除，已生成的计划和工作记录会保留。</p>

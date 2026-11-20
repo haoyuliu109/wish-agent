@@ -54,7 +54,7 @@ export async function createCollection(data: { name: string; description?: strin
 }
 
 export async function updateCollection(id: string, data: { name?: string; description?: string }): Promise<{ collection: IdeaCollection }> {
-  return api<{ collection: IdeaCollection }>(`/idea-collections/${encodeURIComponent(id)}`, { method: 'PATCH', body: data })
+  return api<{ collection: IdeaCollection }>(`/idea-collections/${encodeURIComponent(id)}/update`, { method: 'POST', body: data })
 }
 
 export async function deleteCollection(id: string): Promise<void> {

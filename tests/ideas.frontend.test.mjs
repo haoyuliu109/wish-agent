@@ -20,11 +20,12 @@ test('灵感图谱：归档左栏、范围搜索、新建、移动、请求竞�
     edges: [{ id: 'ab', source: 'a', target: 'b', type: 'combines', reason: '让问题进入复习队列', status: 'suggested' },
       { id: 'ac', source: 'a', target: 'c', type: 'depends_on', reason: '提问依赖文章内容', status: 'confirmed' }] })
   let graph = initial(), failCreate = false, expired = false, failRead = false, expiredCalls = 0, backCalls = 0, key = 0
-  let delayRead, delayCreate
+  let delayRead, delayCreate, failUpdate = false
   const requests = []
   globalThis.fetch = async (path, options = {}) => {
     const body = options.body ? JSON.parse(options.body) : null
     requests.push({ path, method: options.method, body })
+    assert.notEqual(options.method, 'PATCH', '页面修改操作应兼容魔搭入口')
     if (expired) return Response.json({ error: '请先登录。' }, { status: 401 })
     const url = new URL(path, 'http://localhost')
     if (url.pathname === '/api/ideas' && options.method === 'GET') {
@@ -44,11 +45,14 @@ test('灵感图谱：归档左栏、范围搜索、新建、移动、请求竞�
       return Response.json({ collection }, { status: 201 })
     }
     if (path.startsWith('/api/idea-collections/')) {
-      const id = path.split('/').at(-1)
+      const id = path.endsWith('/update') ? path.split('/').at(-2) : path.split('/').at(-1)
       if (options.method === 'DELETE') {
         graph = { ...graph, collections: graph.collections.filter(collection => collection.id !== id), ideas: graph.ideas.map(idea => idea.collectionId === id ? { ...idea, collectionId: null } : idea) }
         return new Response(null, { status: 204 })
       }
+      assert.equal(options.method, 'POST')
+      assert.ok(path.endsWith('/update'))
+      if (failUpdate) return Response.json({ error: '更新暂时失败，请重试' }, { status: 500 })
       graph = { ...graph, collections: graph.collections.map(collection => collection.id === id ? { ...collection, ...body } : collection) }
       return Response.json({ collection: graph.collections.find(collection => collection.id === id) })
     }
@@ -58,7 +62,10 @@ test('灵感图谱：归档左栏、范围搜索、新建、移动、请求竞�
       return new Response(null, { status: 204 })
     }
     if (path.startsWith('/api/idea-edges/')) {
-      const id = path.split('/').at(-1)
+      assert.equal(options.method, 'POST')
+      assert.ok(path.endsWith('/update'))
+      const id = path.split('/').at(-2)
+      if (failUpdate) return Response.json({ error: '更新暂时失败，请重试' }, { status: 500 })
       graph = { ...graph, edges: body.status === 'rejected' ? graph.edges.filter(edge => edge.id !== id) : graph.edges.map(edge => edge.id === id ? { ...edge, status: body.status } : edge) }
       return new Response(null, { status: 204 })
     }
@@ -97,6 +104,11 @@ test('灵感图谱：归档左栏、范围搜索、新建、移动、请求竞�
       await act(async () => node('自动提问').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
       assert.match(document.querySelector('.idea-map-wrap .idea-detail').textContent, /自动提问的完整原文/)
       assert.match(document.querySelector('.idea-detail').textContent, /自动提问 → 依赖于 → 文章提取/)
+      failUpdate = true
+      await click('确认关联')
+      assert.match(document.querySelector('[role="alert"]').textContent, /更新暂时失败/)
+      assert.ok(document.querySelector('.idea-edge--suggested'))
+      failUpdate = false
       await click('确认关联')
       assert.equal(document.querySelector('.idea-edge--suggested'), null)
       assert.ok(document.querySelector('.idea-detail'))
@@ -238,6 +250,11 @@ test('灵感图谱：归档左栏、范围搜索、新建、移动、请求竞�
       await click('阅读工具')
       await clickSelector('[aria-label="编辑灵感集：阅读工具"]')
       await fill('.dialog-form input', '阅读项目')
+      failUpdate = true
+      await click('保存')
+      assert.match(document.querySelector('[role="alert"]').textContent, /更新暂时失败/)
+      assert.equal(document.querySelector('.dialog-form input').value, '阅读项目')
+      failUpdate = false
       await click('保存')
       assert.equal(document.querySelector('.idea-archive-item[aria-current="page"]').textContent, '阅读项目')
       await clickSelector('[aria-label="编辑灵感集：阅读项目"]')

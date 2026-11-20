@@ -59,8 +59,9 @@ test('注册、画像、保存等待与失败重试、草稿隔离、账号切�
     }
     if (path === '/api/wish-batches') return json({ batches: [...batches[currentUser.id]], nextCursor: null })
     if (path.startsWith('/api/view/')) return viewHook ? viewHook(path) : json({ items: [], nextCursor: null })
-    if (path === '/api/me/profile') {
-      if (options.method === 'PATCH') currentUser.profile = { ...currentUser.profile, ...body.profile }
+    if (path === '/api/me/profile' || path === '/api/me/profile/update') {
+      assert.notEqual(options.method, 'PATCH')
+      if (options.method === 'POST') currentUser.profile = { ...currentUser.profile, ...body.profile }
       return json({ profile: currentUser.profile, revision: 1, fields: Object.fromEntries(Object.keys(blank).map(field => [field,
         { id: field, version: 1, source: 'manual', updatedAt: '2026-11-17T00:00:00Z' }])) })
     }
