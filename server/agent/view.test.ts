@@ -157,7 +157,7 @@ test('View 记录真实阶段、来源与成果；自主交付，重跑新任务
     assert.equal((await f.request('/view/user-records', alice.cookie)).status, 200)
     const upgraded = new DatabaseSync(dbPath, { readOnly: true })
     try {
-      assert.equal(upgraded.prepare('PRAGMA user_version').get()!.user_version, 10)
+      assert.equal(upgraded.prepare('PRAGMA user_version').get()!.user_version, 13)
       assert.equal(upgraded.prepare('SELECT count(*) AS count FROM agent_work_events').get()!.count, existingEvents)
     } finally { upgraded.close() }
   } finally { await f.close(); rmSync(directory, { recursive: true, force: true }) }

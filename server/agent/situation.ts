@@ -12,13 +12,16 @@ export function wishMemory(db: DatabaseSync, userId: number) {
       const where = terms.length ? ' AND (' + terms.map(() => "instr(lower(e.text), lower(?)) > 0").join(' OR ') + ')' : ''
       const rows = db.prepare(`SELECT e.id,e.text,
         (SELECT status FROM agent_tasks WHERE entry_id=e.id AND user_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1) AS status
-        FROM entries e WHERE e.user_id=? AND e.mode='input' AND e.id < ? ${where} ORDER BY e.id DESC LIMIT 21`)
+        FROM entries e WHERE e.user_id=? AND e.mode='input' AND e.id < ?
+        AND NOT EXISTS (SELECT 1 FROM wish_deletions d WHERE d.entry_id=e.id AND d.user_id=e.user_id)
+        ${where} ORDER BY e.id DESC LIMIT 21`)
         .all(userId, userId, before ?? Number.MAX_SAFE_INTEGER, ...terms)
       return { wishes: rows.slice(0, 20).map(row => ({ entryId: Number(row.id), text: String(row.text), status: String(row.status ?? 'not_connected') })),
         nextCursor: rows.length > 20 ? Number(rows[19]!.id) : null }
     },
     read(entryId: number): SituationContext['wishes'][number] {
-      const entry = db.prepare("SELECT text FROM entries WHERE id=? AND user_id=? AND mode='input'").get(entryId, userId)
+      const entry = db.prepare(`SELECT text FROM entries e WHERE id=? AND user_id=? AND mode='input'
+        AND NOT EXISTS (SELECT 1 FROM wish_deletions d WHERE d.entry_id=e.id AND d.user_id=e.user_id)`).get(entryId, userId)
       if (!entry) throw new TaskError(404, '未找到这条历史愿望。')
       const latest = db.prepare('SELECT status FROM agent_tasks WHERE entry_id=? AND user_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1').get(entryId, userId)
       const saved = db.prepare('SELECT id, plan FROM agent_tasks WHERE entry_id=? AND user_id=? AND plan IS NOT NULL ORDER BY created_at DESC,rowid DESC LIMIT 1').get(entryId, userId)
@@ -29,10 +32,13 @@ export function wishMemory(db: DatabaseSync, userId: number) {
 }
 
 export function situationSnapshot(db: DatabaseSync, userId: number): SituationContext {
-  const total = db.prepare("SELECT COUNT(*) AS count FROM entries WHERE user_id = ? AND mode = 'input'").get(userId)!
+  const total = db.prepare(`SELECT COUNT(*) AS count FROM entries e WHERE user_id = ? AND mode = 'input'
+    AND NOT EXISTS (SELECT 1 FROM wish_deletions d WHERE d.entry_id=e.id AND d.user_id=e.user_id)`).get(userId)!
   const rows = db.prepare(`SELECT e.id, e.text, t.status, t.plan FROM entries e
     LEFT JOIN agent_tasks t ON t.id = (SELECT id FROM agent_tasks WHERE entry_id = e.id AND user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1)
-    WHERE e.user_id = ? AND e.mode = 'input' ORDER BY e.created_at DESC, e.id DESC LIMIT 20`).all(userId, userId)
+    WHERE e.user_id = ? AND e.mode = 'input'
+    AND NOT EXISTS (SELECT 1 FROM wish_deletions d WHERE d.entry_id=e.id AND d.user_id=e.user_id)
+    ORDER BY e.created_at DESC, e.id DESC LIMIT 20`).all(userId, userId)
   return { totalWishes: Number(total.count), wishes: rows.map(row => {
     const plan = row.plan ? JSON.parse(String(row.plan)) as AgentPlan : null
     return { entryId: Number(row.id), text: String(row.text), status: String(row.status ?? 'not_connected'),

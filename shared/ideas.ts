@@ -8,9 +8,13 @@ export type Idea = {
   sourceEntryId: number | null; createdAt: string
   analysis: 'queued' | 'running' | 'ready' | 'failed' | 'not_configured'
   message: string; candidateCount: number
+  collectionId: string | null
 }
 export type IdeaEdge = {
   id: string; source: string; target: string; type: IdeaRelationType; reason: string
   status: 'suggested' | 'confirmed'; createdAt: string
 }
-export type IdeaGraph = { ideas: Idea[]; edges: IdeaEdge[]; modelConfigured: boolean }
+export type IdeaCollection = {
+  id: string; name: string; description: string; createdAt: string
+}
+export type IdeaGraph = { ideas: Idea[]; edges: IdeaEdge[]; collections: IdeaCollection[]; modelConfigured: boolean }

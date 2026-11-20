@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import type { AgentPlan, PlanOverviewPart, ViewAgentRunDetail } from '../shared/types.ts'
+import type { AgentPlan, PlanIdeaSource, PlanWishSource, PlanOverviewPart, ViewAgentRunDetail } from '../shared/types.ts'
 import { api, ApiError } from './api.ts'
 import { agentStatusLabels } from './agentPresentation.ts'
 
 type PlanLink = Extract<PlanOverviewPart, { type: 'plan' }>
+type RenderPlan = (plan: AgentPlan, sourceIdeas?: PlanIdeaSource[], sourceWish?: PlanWishSource | null) => ReactNode
 
-export function PlanOverview({ parts, renderPlan }: { parts: PlanOverviewPart[]; renderPlan: (plan: AgentPlan) => ReactNode }) {
+export function PlanOverview({ parts, renderPlan }: { parts: PlanOverviewPart[]; renderPlan: RenderPlan }) {
   const [selected, setSelected] = useState<PlanLink | null>(null)
   return <>
     <p className="plan-overview">{parts.map((part, index) => part.type === 'text' ? <span key={index}>{part.text}</span>
@@ -16,7 +17,7 @@ export function PlanOverview({ parts, renderPlan }: { parts: PlanOverviewPart[];
   </>
 }
 
-function SavedPlanDialog({ link, onClose, renderPlan }: { link: PlanLink; onClose: () => void; renderPlan: (plan: AgentPlan) => ReactNode }) {
+function SavedPlanDialog({ link, onClose, renderPlan }: { link: PlanLink; onClose: () => void; renderPlan: RenderPlan }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   const [detail, setDetail] = useState<ViewAgentRunDetail | null>(null)
@@ -74,7 +75,7 @@ function SavedPlanDialog({ link, onClose, renderPlan }: { link: PlanLink; onClos
       {error && <><p role="alert" className="error-message">{error}</p><button type="button" className="text-button"
         onClick={() => { setError(''); setDetail(null); setRetry(value => value + 1) }}>重试读取计划</button></>}
       {detail && <><p className="form-description">{detail.status === 'ready' ? '已保存的完整计划'
-        : '已保存的阶段草案 · ' + agentStatusLabels[detail.status]}</p>{renderPlan(detail.plan!)}</>}
+        : '已保存的阶段草案 · ' + agentStatusLabels[detail.status]}</p>{renderPlan(detail.plan!, detail.sourceIdeas, detail.sourceWish)}</>}
     </div>
   </dialog>, document.body)
 }

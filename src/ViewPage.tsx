@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ViewAgentRun, ViewAgentRunDetail, ViewPage as Page, ViewUserRecord, ViewWorkEvent } from '../shared/types.ts'
-import { api, ApiError } from './api.ts'
+import { api, ApiError, ideaDeletedEvent, wishDeletedEvent } from './api.ts'
 import { PlanResult } from './AgentPlanPanel.tsx'
+import { PlanIdeaActions } from './PlanIdeaActions.tsx'
 import { agentStatusLabels, safeLink } from './agentPresentation.ts'
 
 const time = (value: string) => new Date(value).toLocaleString('zh-CN')
@@ -48,12 +49,26 @@ function useRecords<T extends { id: string } | { taskId: string }>(path: string,
     queueMicrotask(() => { if (active) void load() })
     return () => { active = false; cancel() }
   }, [load, cancel])
-  return { items, cursor, busy, error, revision, load, retry: () => load(failedMore ? cursor : null) }
+  const remove = useCallback((matches: (item: T) => boolean) => {
+    cancel(); setBusy(false); setItems(previous => previous.filter(item => !matches(item)))
+  }, [cancel])
+  return { items, cursor, busy, error, revision, load, remove, retry: () => load(failedMore ? cursor : null) }
 }
 
 export function ViewPage({ onExpired, onBack }: { onExpired: () => void; onBack: () => void }) {
   const users = useRecords<ViewUserRecord>('/view/user-records', onExpired)
   const agents = useRecords<ViewAgentRun>('/view/agent-runs', onExpired)
+  const removeUser = users.remove, reloadUsers = users.load
+  useEffect(() => {
+    const wishRemoved = (event: Event) => {
+      const { entryId } = (event as CustomEvent<{ entryId: number }>).detail
+      removeUser(item => item.kind === 'input' && item.entryId === entryId)
+    }
+    const ideaRemoved = () => { void reloadUsers() }
+    window.addEventListener(wishDeletedEvent, wishRemoved)
+    window.addEventListener(ideaDeletedEvent, ideaRemoved)
+    return () => { window.removeEventListener(wishDeletedEvent, wishRemoved); window.removeEventListener(ideaDeletedEvent, ideaRemoved) }
+  }, [removeUser, reloadUsers])
   const [openRuns, setOpenRuns] = useState<Set<string>>(() => new Set())
   const [focused, setFocused] = useState<string | null>(null)
   const focusedElement = useRef<HTMLElement | null>(null)
@@ -91,6 +106,7 @@ export function ViewPage({ onExpired, onBack }: { onExpired: () => void; onBack:
             {item.kind === 'input' && !item.taskId && <p className="form-description">尚未关联 Agent 任务。</p>}
           </details>
           {item.taskId && <button className="text-button view-related" onClick={() => locate(item.taskId!)}>查看关联任务</button>}
+          {item.kind === 'input' && item.entryId && item.sourceWish && <PlanIdeaActions wish={item.sourceWish} />}
         </article>)}
         <ListFooter list={users} empty="还没有用户记录。" />
       </section>
@@ -174,7 +190,7 @@ function RunRecord({ taskId, initial, expanded, onToggle, onExpired, revision }:
         {detail.status === 'waiting_user' && detail.question && <p className="view-text">等待补充：{detail.question.text}（返回主页回答）</p>}
         {!!detail.sources.length && <><h3>已找到的资料</h3><ul>{detail.sources.map((source, index) => <li key={index}><SourceLink title={source.title} url={source.url} /></li>)}</ul></>}
         <h3>{detail.status === 'ready' ? '最终输出' : '当前保存的成果'}</h3>
-        {detail.plan ? <PlanResult plan={detail.plan} /> : <p className="form-description">尚未保存成果。</p>}
+        {detail.plan ? <PlanResult plan={detail.plan} sourceIdeas={detail.sourceIdeas} sourceWish={detail.sourceWish} /> : <p className="form-description">尚未保存成果。</p>}
         {detail.message && <p className={detail.status === 'failed' ? 'error-message' : 'form-description'}>{detail.message}</p>}
         {detail.status === 'cancelled' && <p className="form-description">中断原因：用户取消了准备。</p>}
         <button className="text-button" disabled={busy} onClick={() => setRetry(value => value + 1)}>刷新任务详情</button>

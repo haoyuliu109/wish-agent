@@ -160,6 +160,7 @@ test('识别超时保留原文，不合作的识别器也不阻塞关闭', async
 test('事务失败回滚整批；记忆读取覆盖较早记录、完整正文及其他账号隔离', async () => {
   const db = new DatabaseSync(':memory:')
   db.exec(`CREATE TABLE users(id INTEGER PRIMARY KEY); INSERT INTO users VALUES(1),(2);
+    CREATE TABLE wish_deletions(entry_id INTEGER PRIMARY KEY,user_id INTEGER,created_at INTEGER);
     CREATE TABLE entries(id INTEGER PRIMARY KEY, user_id INTEGER, mode TEXT, text TEXT, created_at INTEGER);
     CREATE TABLE agent_tasks(id TEXT,entry_id INTEGER,user_id INTEGER,status TEXT,plan TEXT,created_at INTEGER);`)
   migrateBatches(db)

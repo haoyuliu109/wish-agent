@@ -11,7 +11,7 @@ import { createApp } from '../app.ts'
 import { createIdeaAnalyzer, type IdeaAnalyzer } from '../ideas.ts'
 import type { Idea, IdeaGraph } from '../../shared/ideas.ts'
 import type { AgentExecutor, AgentInput } from './contracts.ts'
-import type { AgentPlanResponse } from '../../shared/types.ts'
+import type { AgentPlanResponse, ViewAgentRunDetail } from '../../shared/types.ts'
 type TestData = { idea: Idea; ideas: Idea[]; entry: { id: number }; entryId: number }
 
 async function fixture(options: Partial<Parameters<typeof createApp>[0]> = {}) {
@@ -172,8 +172,19 @@ test('灵感集生成计划复用画像、记录来源且请求幂等；不提�
     assert.equal(received.profile.skills, '熟悉 Python'); assert.equal(memoryCalls, 0)
     assert.match(received.wish, /自动提问/); assert.match(received.wish, /间隔复习/); assert.match(received.wish, new RegExp(first.id))
     assert.equal((await f.request<{ entries: unknown[] }>('/entries', a)).data.entries.length, 1)
+    const before = (await f.request<AgentPlanResponse>('/entries/' + saved.data.entryId + '/plan', a)).data
+    assert.deepEqual(before.sourceIdeas, [first, second].map(idea => ({ id: idea.id, title: idea.title, deleted: false })))
+    assert.equal((await f.request('/entries/' + saved.data.entryId + '/plan', b)).status, 404)
     await f.request('/ideas/' + first.id, a, {}, 'DELETE')
-    assert.equal((await f.request<AgentPlanResponse>('/entries/' + saved.data.entryId + '/plan', a)).data.status, 'ready')
+    const after = (await f.request<AgentPlanResponse>('/entries/' + saved.data.entryId + '/plan', a)).data
+    assert.equal(after.status, 'ready')
+    assert.deepEqual(after.plan, before.plan)
+    assert.deepEqual(after.sourceIdeas, [{ id: first.id, title: first.title, deleted: true }, { id: second.id, title: second.title, deleted: false }])
+    const detail = (await f.request<ViewAgentRunDetail>('/view/agent-runs/' + after.taskId, a)).data
+    assert.deepEqual(detail.sourceIdeas, after.sourceIdeas)
+    assert.deepEqual(detail.plan, before.plan)
+    assert.ok(detail.events.some(event => event.kind === 'plan'))
+    assert.equal((await f.request('/view/agent-runs/' + after.taskId, b)).status, 404)
   } finally { await f.close() }
 })
 
@@ -194,7 +205,55 @@ test('旧数据无损迁移至当前版本，图谱和确认状态跨服务重�
     assert.equal(after.ideas.length, 2); assert.equal(after.edges[0].status, 'confirmed')
     assert.ok(after.ideas.some(i => i.id === first.id && i.content === first.content))
     const db = new DatabaseSync(dbPath, { readOnly: true })
-    assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 10); db.close()
+    assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 13); db.close()
+  } finally {
+    await f.close()
+    assert.ok(resolve(directory).startsWith(resolve(tmpdir()) + sep))
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('计划来源从旧数据库回填；删除后跨重启保留来源状态、计划及工作记录', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'wish-plan-ideas-'))
+  const dbPath = join(directory, 'test.sqlite')
+  const agent: AgentExecutor = { async run() { return { status: 'ready', plan: {
+    title: '原始计划', understanding: '', completed: [], steps: ['动手实现'], body: '保留的成果', sources: [], assumptions: [], nextAction: '开始',
+  } } } }
+  let f = await fixture({ dbPath, agent })
+  try {
+    const a = await signup(f)
+    const entry = (await f.request('/entries', a, { mode: 'input', text: '想做阅读助手' })).data.entry
+    assert.deepEqual((await f.request<AgentPlanResponse>('/entries/' + entry.id + '/plan', a)).data.sourceIdeas, [])
+    const imported = (await f.request('/ideas/import', a, { entryId: entry.id })).data.idea
+    const second = await create(f, a, '复习提醒')
+    const saved = await f.request('/ideas/plan', a, { ids: [imported.id, second.id], goal: '制作工具', requestId: randomUUID() })
+    let ready: AgentPlanResponse | undefined
+    for (let i = 0; i < 100; i++) {
+      ready = (await f.request<AgentPlanResponse>('/entries/' + saved.data.entryId + '/plan', a)).data
+      if (ready.status === 'ready') break
+      await new Promise(r => setTimeout(r, 10))
+    }
+    assert.equal(ready!.status, 'ready')
+    await f.close()
+    const old = new DatabaseSync(dbPath)
+    old.exec('DROP TABLE plan_idea_sources; PRAGMA user_version=10;')
+    old.close()
+    f = await fixture({ dbPath, agent })
+    const importedSource = { id: imported.id, title: imported.title, deleted: false }
+    assert.deepEqual((await f.request<AgentPlanResponse>('/entries/' + entry.id + '/plan', a)).data.sourceIdeas, [importedSource])
+    const migrated = (await f.request<AgentPlanResponse>('/entries/' + saved.data.entryId + '/plan', a)).data
+    assert.deepEqual(migrated.sourceIdeas, [importedSource, { id: second.id, title: second.title, deleted: false }])
+    assert.equal((await f.request('/ideas/' + imported.id, a, {}, 'DELETE')).status, 204)
+    const path = '/view/agent-runs/' + migrated.taskId
+    const detail = (await f.request<ViewAgentRunDetail>(path, a)).data
+    assert.deepEqual(detail.sourceIdeas, [{ ...importedSource, deleted: true }, { id: second.id, title: second.title, deleted: false }])
+    assert.deepEqual(detail.plan, ready!.plan)
+    await f.close(); f = await fixture({ dbPath, agent })
+    assert.deepEqual((await f.request<ViewAgentRunDetail>(path, a)).data, detail)
+    assert.deepEqual((await f.request<AgentPlanResponse>('/entries/' + entry.id + '/plan', a)).data.sourceIdeas, [{ ...importedSource, deleted: true }])
+    assert.equal((await f.request<IdeaGraph>('/ideas', a)).data.ideas.length, 1)
+    assert.equal((await f.request('/ideas/' + imported.id, a, {}, 'DELETE')).status, 404)
+    assert.deepEqual((await f.request<ViewAgentRunDetail>(path, a)).data.events, detail.events)
   } finally {
     await f.close()
     assert.ok(resolve(directory).startsWith(resolve(tmpdir()) + sep))

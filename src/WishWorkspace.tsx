@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { type Entry, type Mode, type AgentPlanResponse, type WishBatch } from '../shared/types.ts'
-import { api, ApiError, getAgentPlan } from './api.ts'
+import { api, ApiError, getAgentPlan, ideaDeletedEvent, wishDeletedEvent } from './api.ts'
 import { AgentPlanPanel, type PlanState } from './AgentPlanPanel.tsx'
 import { WishBatches } from './WishBatches.tsx'
 import { insertIdeaMarker, parseIdeaBlocks } from '../shared/ideaMarkers.ts'
+import { HistoricalRecommendations } from './HistoricalRecommendations.tsx'
 
 const modes = {
   input: {
     label: '输入', subtitle: '一次记下多个愿望', placeholder: '把想做的事一起写下来，可以写成一段话，也可以分行列出。每次最多 30 个愿望。',
-    examples: ['我想零基础学 Python，做一个自动整理文件的小工具；还想买一个适合通勤的新包', '#灵感 做一个阅读助手：读完文章后自动出题。\n根据答题情况安排间隔复习。\n\n我想买一个通勤包'], action: '记下愿望',
+    examples: ['我想零基础学 Python，做一个自动整理文件的小工具；还想买一个适合通勤的新包', '#灵感[阅读助手] 做一个阅读助手：读完文章后自动出题。\n根据答题情况安排间隔复习。\n\n我想买一个通勤包'], action: '记下愿望',
   },
   output: {
     label: '输出', subtitle: '说说此刻的你', placeholder: '你现在有多少时间，或者准备去哪里？',
@@ -50,6 +51,7 @@ export function WishWorkspace({ onExpired, active = true, accountId }: { onExpir
   const mounted = useRef(false)
   const composer = useRef<HTMLTextAreaElement | null>(null)
   const planRequest = useRef(0)
+  const historyRequest = useRef(0)
   const current = modes[mode]
   const inputLocked = mode === 'input' && (batchLoading || profileRetrying || !!batch?.processing)
 
@@ -96,10 +98,11 @@ export function WishWorkspace({ onExpired, active = true, accountId }: { onExpir
     setActionError('')
   }
   async function loadHistory() {
+    const request = ++historyRequest.current
     try {
       const result = await api<{ entries: Entry[] }>('/entries')
-      if (!mounted.current) return
-      setEntries(previous => [...new Map([...result.entries, ...previous].map(entry => [entry.id, entry])).values()].sort((a, b) => b.id - a.id))
+      if (!mounted.current || request !== historyRequest.current) return
+      setEntries(result.entries.sort((a, b) => b.id - a.id))
       setHistoryError('')
       for (const entryMode of ['output'] as const) {
         const latest = result.entries.find(entry => entry.mode === entryMode)
@@ -113,8 +116,11 @@ export function WishWorkspace({ onExpired, active = true, accountId }: { onExpir
   }
   useEffect(() => {
     mounted.current = true
+    const changed = () => { void loadHistory() }
+    window.addEventListener(ideaDeletedEvent, changed)
+    window.addEventListener(wishDeletedEvent, changed)
     queueMicrotask(() => { if (mounted.current) void loadHistory() })
-    return () => { mounted.current = false }
+    return () => { mounted.current = false; window.removeEventListener(ideaDeletedEvent, changed); window.removeEventListener(wishDeletedEvent, changed) }
   }, [])
   useEffect(() => {
     if (!active || mode !== 'output' || selectedId === null) return
@@ -253,7 +259,7 @@ export function WishWorkspace({ onExpired, active = true, accountId }: { onExpir
       <form onSubmit={submit} aria-busy={saving || inputLocked}>
         {mode === 'input' && <div className="idea-marker-tools">
           <button type="button" className="text-button" disabled={saving || inputLocked} onClick={markIdea}>插入 #灵感</button>
-          <span id="idea-marker-help">标记本段后，照常生成计划并加入图谱；空行分隔普通愿望。</span>
+          <span id="idea-marker-help">#灵感 内容存入未归档；#灵感[灵感集名称] 内容直接归档，不存在时自动创建。方括号前后可留空格，也可紧贴正文。照常生成计划，空行分隔段落。</span>
         </div>}
         <label htmlFor="wish-message" className="sr-only">{current.subtitle}</label>
         <textarea ref={composer} id="wish-message" value={drafts[mode]} maxLength={2000} disabled={saving || inputLocked}
@@ -266,6 +272,9 @@ export function WishWorkspace({ onExpired, active = true, accountId }: { onExpir
           </button>
         </div>
       </form>
+      <HistoricalRecommendations active={active && mode === 'input'} onExpired={onExpired}
+        revision={[accountId, batchRevision, batch?.id, batch?.steps.plan, batch?.entries.map(entry => entry.id + ':' + entry.agentStatus).join(','),
+          entries.length, planState?.result?.taskId, planState?.result?.status].join('|')} />
       <div className="examples"><span className="examples-label">试着说</span>
         {current.examples.map(example => <button type="button" key={example} disabled={saving || inputLocked}
           onClick={() => setDrafts(previous => ({ ...previous, [mode]: example }))}>{example}<span aria-hidden="true"> ↗</span></button>)}

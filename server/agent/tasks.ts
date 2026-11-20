@@ -6,6 +6,8 @@ import { AgentError, type AgentExecutor, type AgentInput, type AgentUpdate, type
 import { appendWorkEvent, workTransaction } from './events.ts'
 import { noMatchingPlan, situationSnapshot, wishMemory, type TaskProfile } from './situation.ts'
 import type { MemoryService } from './memory.ts'
+import { readPlanIdeas } from '../planIdeas.ts'
+import { readPlanWish } from '../wishes.ts'
 
 type TaskRow = {
   id: string; entry_id: number; user_id: number; status: AgentStatus; stage: string; message: string
@@ -73,6 +75,8 @@ export function createTaskService(db: DatabaseSync, options: {
   function response(entryId: number, row = latest(entryId)): AgentPlanResponse {
     return {
       entryId, taskId: row?.id ?? null,
+      sourceIdeas: row ? readPlanIdeas(db, row.user_id, entryId) : [],
+      sourceWish: row ? readPlanWish(db, row.user_id, entryId) : null,
       status: !executor && (!row || activeStatuses.has(row.status)) ? 'not_connected' : row?.status ?? 'not_connected',
       stage: row?.stage ?? '尚未启动准备',
       message: !executor && row?.status !== 'ready' ? '模型或搜索服务尚未配置，记录和已有成果已保留。' : row?.message ?? '',
@@ -103,6 +107,7 @@ export function createTaskService(db: DatabaseSync, options: {
   }
   function run(entryId: number, userId: number, profile: Profile, expectedTaskId: unknown) {
     owned(entryId, userId)
+    if (readPlanWish(db, userId, entryId)?.deleted) throw new TaskError(410, '这条愿望已删除，已保存的计划仍可查看。')
     const row = latest(entryId)
     if (row && activeStatuses.has(row.status)) return response(entryId, row)
     if ((row?.id ?? null) !== expectedTaskId) throw new TaskError(409, '任务已更新，请刷新后再试。')

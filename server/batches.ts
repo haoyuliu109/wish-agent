@@ -7,6 +7,7 @@ import { workTransaction } from './agent/events.ts'
 import { wishesSchema, sourcedWishesSchema, type WishRecognizer } from './agent/recognition.ts'
 import { defaultTimeouts } from '../shared/timeouts.ts'
 import { parseIdeaBlocks, removeIdeaMarkers } from '../shared/ideaMarkers.ts'
+import type { createIdeaService } from './ideas.ts'
 
 type BatchRow = { id: string; user_id: number; request_id: string; text: string; status: WishBatchStatus;
   error: string; profile: string; created_at: number; profile_step: WishStepStatus; memory_error: string; has_idea_markers: number }
@@ -48,7 +49,7 @@ export function migrateBatches(db: DatabaseSync) {
 export function createBatchService(db: DatabaseSync, options: {
   recognizer?: WishRecognizer; now?: () => number; timeoutMs?: number;
   memory?: MemoryService
-  ideas?: { importEntry(userId: number, entryId: number): { id: string } }
+  ideas?: Pick<ReturnType<typeof createIdeaService>, 'importEntry' | 'ensureCollection'>
   tasks: { create(entryId: number, userId: number, profile: Profile): void; kick(): void; get?(entryId: number, userId: number): AgentPlanResponse }
 }) {
   const now = options.now ?? Date.now
@@ -146,7 +147,7 @@ export function createBatchService(db: DatabaseSync, options: {
       controller.signal.throwIfAborted()
       const invalid = () => new TaskError(422, Array.isArray(raw) && raw.length > 30
         ? '识别到超过 30 个愿望，请分批输入；原文已保留。' : '未识别到有效愿望，或识别结果格式不完整；请检查原文后重试。')
-      let wishes: { text: string; isIdea: boolean }[]
+      let wishes: { text: string; isIdea: boolean; collectionName?: string }[]
       if (row.has_idea_markers) {
         const result = sourcedWishesSchema.safeParse({ wishes: raw })
         if (!result.success) throw invalid()
@@ -156,6 +157,7 @@ export function createBatchService(db: DatabaseSync, options: {
         }
         wishes = result.data.wishes.sort((a, b) => a.sourceBlockId - b.sourceBlockId).map(wish => ({
           text: removeIdeaMarkers(wish.text), isIdea: blocks[wish.sourceBlockId]!.isIdea,
+          collectionName: blocks[wish.sourceBlockId]!.collectionName,
         }))
         if (!wishesSchema.safeParse({ wishes: wishes.map(wish => wish.text) }).success) throw invalid()
       } else {
@@ -164,12 +166,15 @@ export function createBatchService(db: DatabaseSync, options: {
         wishes = result.data.wishes.map(text => ({ text, isIdea: false }))
       }
       workTransaction(db, () => {
-        for (const [position, { text, isIdea }] of wishes.entries()) {
+        for (const [position, { text, isIdea, collectionName }] of wishes.entries()) {
           const entry = db.prepare("INSERT INTO entries(user_id,mode,text,created_at) VALUES(?,'input',?,?)").run(row.user_id, text, now())
           const entryId = Number(entry.lastInsertRowid)
           db.prepare('INSERT INTO wish_batch_entries(batch_id,entry_id,position,is_idea) VALUES(?,?,?,?)').run(row.id, entryId, position, isIdea ? 1 : 0)
           options.tasks.create(entryId, row.user_id, JSON.parse(row.profile) as Profile)
-          if (isIdea) options.ideas!.importEntry(row.user_id, entryId)
+          if (isIdea) {
+            const collectionId = collectionName === undefined ? null : options.ideas!.ensureCollection(row.user_id, collectionName).id
+            options.ideas!.importEntry(row.user_id, { entryId, collectionId })
+          }
         }
         db.prepare("UPDATE wish_batches SET status = 'ready', error = '' WHERE id = ?").run(row.id)
       })

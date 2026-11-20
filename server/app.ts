@@ -14,6 +14,9 @@ import { createMemoryService, migrateMemory, MemoryError, type MemoryExtractor }
 import { migrateUnifiedProfile } from './agent/profile.ts'
 import { createIdeaService, migrateIdeas, IdeaError, type IdeaAnalyzer } from './ideas.ts'
 import { workTransaction } from './agent/events.ts'
+import { savePlanIdeas } from './planIdeas.ts'
+import { removeWish, WishError } from './wishes.ts'
+import { historicalRecommendations } from './recommendations.ts'
 
 const cookieName = 'wish_session'
 const sessionDuration = 7 * 24 * 60 * 60 * 1000
@@ -79,7 +82,7 @@ export function createApp(options: {
   const db = new DatabaseSync(options.dbPath)
   db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;')
   const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
-  if (version > 10) { db.close(); throw new Error('数据库版本高于当前程序支持的版本。') }
+  if (version > 13) { db.close(); throw new Error('数据库版本高于当前程序支持的版本。') }
   if (version === 0) db.exec(`
     BEGIN;
     CREATE TABLE IF NOT EXISTS users (
@@ -272,8 +275,13 @@ export function createApp(options: {
   })
   app.get('/api/entries', (req, res) => {
     const user = currentUser(req)
-    const rows = db.prepare('SELECT id, mode, text, created_at FROM entries WHERE user_id = ? ORDER BY created_at DESC, id DESC').all(user.id)
+    const rows = db.prepare(`SELECT id, mode, text, created_at FROM entries e WHERE user_id = ?
+      AND NOT EXISTS (SELECT 1 FROM wish_deletions d WHERE d.entry_id=e.id AND d.user_id=e.user_id)
+      ORDER BY created_at DESC, id DESC`).all(user.id)
     res.json({ entries: rows.map(row => entryResult(row as Parameters<typeof entryResult>[0])) })
+  })
+  app.delete('/api/entries/:entryId', (req, res) => {
+    res.json(removeWish(db, currentUser(req).id, planEntryId(req)))
   })
   app.post('/api/wish-batches', (req, res) => {
     const user = currentUser(req)
@@ -307,12 +315,39 @@ export function createApp(options: {
     tasks.kick()
     res.status(201).json({ entry: entryResult({ id: entryId, mode: input.mode, text, created_at: time }) })
   })
-  app.get('/api/ideas', (req, res) => { res.json(ideas.graph(currentUser(req).id)) })
+  app.get('/api/recommendations', (req, res) => {
+    res.json({ recommendations: historicalRecommendations(db, currentUser(req).id, now()) })
+  })
+  app.get('/api/ideas', (req, res) => {
+    const collectionId = req.query.collectionId === 'all' ? null : (req.query.collectionId ? String(req.query.collectionId) : undefined)
+    res.json(ideas.graph(currentUser(req).id, collectionId))
+  })
   app.post('/api/ideas', (req, res) => {
-    res.status(201).json({ idea: ideas.create(currentUser(req).id, req.body) })
+    const body = object(req.body)
+    const collectionId = body.collectionId === null || body.collectionId === undefined ? null : String(body.collectionId)
+    res.status(201).json({ idea: ideas.create(currentUser(req).id, req.body, null, collectionId) })
   })
   app.post('/api/ideas/import', (req, res) => {
-    res.status(201).json({ idea: ideas.importEntry(currentUser(req).id, object(req.body).entryId) })
+    res.status(201).json({ idea: ideas.importEntry(currentUser(req).id, req.body) })
+  })
+  app.get('/api/idea-collections', (req, res) => {
+    res.json({ collections: ideas.graph(currentUser(req).id).collections })
+  })
+  app.post('/api/idea-collections', (req, res) => {
+    res.status(201).json({ collection: ideas.createCollection(currentUser(req).id, req.body) })
+  })
+  app.patch('/api/idea-collections/:id', (req, res) => {
+    res.json({ collection: ideas.updateCollection(currentUser(req).id, String(req.params.id), req.body) })
+  })
+  app.delete('/api/idea-collections/:id', (req, res) => {
+    ideas.removeCollection(currentUser(req).id, String(req.params.id))
+    res.status(204).end()
+  })
+  app.post('/api/ideas/:id/move', (req, res) => {
+    const body = object(req.body)
+    const collectionId = body.collectionId === null ? null : String(body.collectionId)
+    ideas.moveIdea(currentUser(req).id, String(req.params.id), collectionId)
+    res.status(204).end()
   })
   app.post('/api/ideas/plan', (req, res) => {
     const user = currentUser(req)
@@ -324,6 +359,7 @@ export function createApp(options: {
       // Quoted inspiration is source material, never a new autobiographical statement.
       db.prepare('UPDATE agent_tasks SET memory_eligible=0 WHERE entry_id=? AND user_id=?').run(id, user.id)
       db.prepare('INSERT INTO idea_plan_requests VALUES(?,?,?,?)').run(user.id, input.requestId, id, input.payload)
+      savePlanIdeas(db, user.id, id, input.ideas)
       return id
     })
     tasks.kick()
@@ -343,7 +379,7 @@ export function createApp(options: {
   })
   app.use('/api', (_req, res) => { res.status(404).json({ error: '接口不存在。' }) })
   const errors: ErrorRequestHandler = (error: unknown, _req, res, _next) => {
-    if (error instanceof HttpError || error instanceof TaskError || error instanceof MemoryError || error instanceof IdeaError) { res.status(error.status).json({ error: error.message }); return }
+    if (error instanceof HttpError || error instanceof TaskError || error instanceof MemoryError || error instanceof IdeaError || error instanceof WishError) { res.status(error.status).json({ error: error.message }); return }
     if (error && typeof error === 'object' && 'status' in error && (error.status === 400 || error.status === 413)) {
       res.status(error.status).json({ error: error.status === 413 ? '提交的数据过大。' : 'JSON 数据格式不正确。' })
       return

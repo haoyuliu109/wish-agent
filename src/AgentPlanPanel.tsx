@@ -1,7 +1,8 @@
 import Markdown from 'react-markdown'
-import type { AgentPlan, AgentPlanResponse } from '../shared/types.ts'
+import type { AgentPlan, AgentPlanResponse, PlanIdeaSource, PlanWishSource } from '../shared/types.ts'
 import { agentStatusLabels, preparationLabels, safeLink } from './agentPresentation.ts'
 import { PlanOverview } from './PlanOverview.tsx'
+import { PlanIdeaActions } from './PlanIdeaActions.tsx'
 
 export type PlanState = {
   entryId: number
@@ -45,7 +46,7 @@ export function AgentPlanPanel({ state, onRefresh, onAction, busy, actionError, 
     {result && !showResult && result.message && <p className={result.status === 'failed' ? 'error-message' : 'plan-description'}>{result.message}</p>}
     {showResult && interrupted && <p className="plan-description">{plan?.body ? '已保存的阶段成果' : remainingSources.length
       ? '已查到资料，尚未生成正文' : '本次尚无已保存的正文或资料来源'}</p>}
-    {showResult && plan && <PlanResult plan={plan} />}
+    {showResult && plan && <PlanResult plan={plan} sourceIdeas={result?.sourceIdeas} sourceWish={result?.sourceWish} />}
     {showResult && !plan?.overview && !!remainingSources.length && <div className="plan-sources"><h4>已查到的资料</h4><ul>{remainingSources.map(source => <li key={source.url}>{safeLink(source.url)
       ? <a href={safeLink(source.url)} target="_blank" rel="noopener noreferrer">{source.title}</a> : source.title}</li>)}</ul></div>}
     {actionError && <p role="alert" className="error-message">{actionError}</p>}
@@ -56,12 +57,13 @@ export function AgentPlanPanel({ state, onRefresh, onAction, busy, actionError, 
     </div>}
   </section>
 }
-export function PlanResult({ plan }: { plan: AgentPlan }) {
+export function PlanResult({ plan, sourceIdeas, sourceWish }: { plan: AgentPlan; sourceIdeas?: PlanIdeaSource[]; sourceWish?: PlanWishSource | null }) {
   const references = !!plan.memoryReferences?.some(ref => ref.content) && <div className="plan-memory"><h4>本次参考</h4>
     <ul>{plan.memoryReferences.filter(ref => ref.content).map(ref => <li key={ref.id + ':' + ref.version}>
       {ref.field && <strong>{{ occupation: '身份或职业', skills: '技能', interests: '兴趣', goals: '目标', preferences: '偏好' }[ref.field]}： </strong>}{ref.content}
     </li>)}</ul></div>
-  if (plan.overview?.length) return <div className="plan-result">{references}<PlanOverview parts={plan.overview} renderPlan={saved => <PlanResult plan={saved} />} /></div>
+  if (plan.overview?.length) return <div className="plan-result">{references}<PlanOverview parts={plan.overview}
+    renderPlan={(saved, ideas, wish) => <PlanResult plan={saved} sourceIdeas={ideas} sourceWish={wish} />} /><PlanIdeaActions ideas={sourceIdeas} wish={sourceWish} /></div>
   return <div className="plan-result">
       {references}
       <h3 className="plan-title">{plan.title}</h3>
@@ -76,5 +78,6 @@ export function PlanResult({ plan }: { plan: AgentPlan }) {
         ? <a href={safeLink(source.url)} target="_blank" rel="noopener noreferrer">{source.title}</a> : source.title}</li>)}</ul></>}
       {!!plan.assumptions?.length && <><h4>假设与待确认事项</h4><ul>{plan.assumptions.map((item, index) => <li key={index}>{item}</li>)}</ul></>}
       {plan.nextAction && <div className="plan-next"><h4>接下来需要你做</h4><p>{plan.nextAction}</p></div>}
+      <PlanIdeaActions ideas={sourceIdeas} wish={sourceWish} />
     </div>
 }

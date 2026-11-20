@@ -23,6 +23,7 @@ export type MemoryStatus = {
 }
 export type Mode = 'input' | 'output'
 export type Entry = { id: number; mode: Mode; text: string; createdAt: string }
+export type HistoricalRecommendation = { id: string; text: string; entryId: number; taskId: string }
 export type WishBatchStatus = 'queued' | 'recognizing' | 'ready' | 'failed' | 'not_connected'
 export type WishStepStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped'
 export type WishProgress = Record<'save' | 'split' | 'plan' | 'profile', WishStepStatus>
@@ -57,7 +58,11 @@ export type AgentPlan = {
 }
 export type AgentStatus = 'not_connected' | 'queued' | 'running' | 'waiting_user' | 'ready' | 'failed' | 'cancelled'
 export type AgentQuestion = { id: string; text: string }
+export type PlanIdeaSource = { id: string; title: string; deleted: boolean }
+export type PlanWishSource = { entryId: number; title: string; deleted: boolean }
 export type AgentPlanResponse = {
+  sourceIdeas?: PlanIdeaSource[]
+  sourceWish?: PlanWishSource | null
   memory?: MemoryStatus
   entryId: number
   taskId: string | null
@@ -71,6 +76,7 @@ export type AgentPlanResponse = {
 }
 export type ViewPage<T> = { items: T[]; nextCursor: string | null }
 export type ViewUserRecord = {
+  sourceWish?: PlanWishSource | null
   id: string
   kind: 'input' | 'output' | 'answer' | 'batch'
   text: string
@@ -103,6 +109,8 @@ export type WorkEventData = {
 export type WorkEventKind = 'created' | 'status' | 'progress' | 'source' | 'plan' | 'question' | 'answer'
 export type ViewWorkEvent = { id: number; kind: WorkEventKind; createdAt: string; data: WorkEventData }
 export type ViewAgentRunDetail = ViewAgentRun & {
+  sourceIdeas?: PlanIdeaSource[]
+  sourceWish?: PlanWishSource | null
   plan: AgentPlan | null
   question: AgentQuestion | null
   message: string

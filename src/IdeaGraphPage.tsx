@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import type { AgentPlanResponse, Entry } from '../shared/types.ts'
-import { ideaRelationLabels, type Idea, type IdeaGraph } from '../shared/ideas.ts'
-import { api, ApiError } from './api.ts'
-import { AgentPlanPanel, type PlanState } from './AgentPlanPanel.tsx'
+import { ideaRelationLabels, type Idea, type IdeaGraph, type IdeaCollection } from '../shared/ideas.ts'
+import { api, ApiError, deleteIdea, ideaDeletedEvent, getIdeaGraph, createCollection, updateCollection, deleteCollection, moveIdea } from './api.ts'
 import './IdeaGraphPage.css'
 
 const analysisLabels = { queued: '等待分析关联', running: 'Agent 正在分析关联…', ready: '关联分析完成', failed: '关联分析失败', not_configured: '灵感已保存，模型尚未配置' }
-const emptyGraph: IdeaGraph = { ideas: [], edges: [], modelConfigured: false }
+const emptyGraph: IdeaGraph = { ideas: [], edges: [], collections: [], modelConfigured: false }
 
 // A deterministic force layout keeps unrelated refreshes from moving the map.
 function layout(graph: IdeaGraph, ideas: Idea[]) {
@@ -38,19 +36,27 @@ function layout(graph: IdeaGraph, ideas: Idea[]) {
 export function IdeaGraphPage({ onBack, onExpired }: { onBack: () => void; onExpired: () => void }) {
   const [graph, setGraph] = useState<IdeaGraph>(emptyGraph)
   const [loaded, setLoaded] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState(''), [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
-  const [notice, setNotice] = useState('')
   const [selected, setSelected] = useState<string | null>(null)
   const [query, setQuery] = useState('')
-  const [title, setTitle] = useState(''), [content, setContent] = useState(''), [tags, setTags] = useState('')
-  const [entries, setEntries] = useState<Entry[]>([]), [entryId, setEntryId] = useState('')
-  const [chosen, setChosen] = useState<string[]>([]), [goal, setGoal] = useState('')
-  const [planEntry, setPlanEntry] = useState<number | null>(null)
+  const [currentView, setCurrentView] = useState<string | undefined>(undefined)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [mobileOpen, setMobileOpen] = useState(false)
+  const [showNewCollection, setShowNewCollection] = useState(false)
+  const [newCollectionName, setNewCollectionName] = useState('')
+  const [collectionError, setCollectionError] = useState('')
+  const [editingCollection, setEditingCollection] = useState<IdeaCollection | null>(null)
+  const [editCollectionName, setEditCollectionName] = useState(''), [editCollectionDesc, setEditCollectionDesc] = useState('')
+  const [movingIdeaId, setMovingIdeaId] = useState<string | null>(null)
+  const [moveTarget, setMoveTarget] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
   const [zoom, setZoom] = useState(1), [pan, setPan] = useState({ x: 0, y: 0 })
   const drag = useRef<{ x: number; y: number; px: number; py: number } | null>(null)
-  const alive = useRef(true), version = useRef(0), planRequest = useRef<{ key: string; id: string } | null>(null)
+  const alive = useRef(true), version = useRef(0), busyRef = useRef(false)
+  const viewRef = useRef<string | undefined>(undefined)
+  const archiveRef = useRef<HTMLElement>(null), archiveTrigger = useRef<HTMLButtonElement>(null)
+  const collectionInput = useRef<HTMLInputElement>(null), newCollectionTrigger = useRef<HTMLButtonElement>(null)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const report = useCallback((e: unknown) => {
     if (!alive.current) return
@@ -60,99 +66,219 @@ export function IdeaGraphPage({ onBack, onExpired }: { onBack: () => void; onExp
   const load = useCallback(async () => {
     const current = ++version.current
     try {
-      const data = await api<IdeaGraph>('/ideas')
-      if (alive.current && version.current === current) { setGraph(data); setLoaded(true); setError(''); setChosen(previous => previous.filter(id => data.ideas.some(idea => idea.id === id))) }
+      const data = await getIdeaGraph(viewRef.current)
+      if (alive.current && version.current === current) {
+        setGraph(data)
+        setLoaded(true)
+        setError('')
+        setSelected(previous => data.ideas.some(idea => idea.id === previous) ? previous : null)
+      }
     } catch (e) { if (version.current === current) report(e) }
   }, [report])
-  useEffect(() => { void Promise.resolve().then(load) }, [load])
+  useEffect(() => { void load() }, [load])
+  useEffect(() => { if (showNewCollection) collectionInput.current?.focus() }, [showNewCollection])
+  useEffect(() => {
+    if (!mobileOpen) return
+    const overflow = document.body.style.overflow
+    const trigger = archiveTrigger.current
+    document.body.style.overflow = 'hidden'
+    archiveRef.current?.querySelector<HTMLButtonElement>('.idea-archive-close')?.focus()
+    const media = window.matchMedia?.('(max-width: 850px)')
+    const resize = () => { if (!media?.matches) setMobileOpen(false) }
+    media?.addEventListener('change', resize)
+    return () => {
+      document.body.style.overflow = overflow
+      media?.removeEventListener('change', resize)
+      trigger?.focus()
+    }
+  }, [mobileOpen])
+  useEffect(() => {
+    const removed = (event: Event) => {
+      const { id } = (event as CustomEvent<{ id: string }>).detail
+      version.current++
+      setGraph(previous => ({ ...previous, ideas: previous.ideas.filter(idea => idea.id !== id),
+        edges: previous.edges.filter(edge => edge.source !== id && edge.target !== id) }))
+      setSelected(previous => previous === id ? null : previous)
+      setConfirmDelete(previous => previous === id ? null : previous)
+      void load()
+    }
+    window.addEventListener(ideaDeletedEvent, removed)
+    return () => window.removeEventListener(ideaDeletedEvent, removed)
+  }, [load])
   const analyzing = graph.ideas.some(idea => ['queued', 'running'].includes(idea.analysis))
   useEffect(() => {
-    if (!analyzing) return
+    if (!analyzing || busy) return
     const timer = window.setTimeout(() => { void load() }, error ? 5000 : 2000)
     return () => window.clearTimeout(timer)
-  }, [analyzing, graph, error, load])
-  async function mutate(action: () => Promise<void>) {
-    if (busy) return
+  }, [analyzing, graph, error, busy, load])
+  async function mutate(action: () => Promise<void>, refresh = true, onError = report) {
+    if (busyRef.current) return
+    busyRef.current = true
+    version.current++
     setBusy(true); setError(''); setNotice('')
-    try { await action(); if (alive.current) await load() } catch (e) { report(e) }
-    finally { if (alive.current) setBusy(false) }
+    try { await action(); if (alive.current && refresh) await load() } catch (e) { if (alive.current) onError(e) }
+    finally { busyRef.current = false; if (alive.current) setBusy(false) }
   }
-  async function save(event: FormEvent) {
-    event.preventDefault()
-    await mutate(async () => {
-      const result = await api<{ idea: Idea }>('/ideas', { method: 'POST', body: { title, content, tags: tags.split(/[,，、\n]/).map(t => t.trim()).filter(Boolean) } })
-      if (!alive.current) return
-      setSelected(result.idea.id); setTitle(''); setContent(''); setTags(''); setNotice('灵感已保存。')
-    })
+  function switchView(id: string | undefined) {
+    setMobileOpen(false)
+    if (viewRef.current === id) return
+    viewRef.current = id
+    version.current++
+    setCurrentView(id)
+    setQuery(''); setSelected(null); setConfirmDelete(null)
+    setError(''); setNotice(''); setLoaded(false)
+    setZoom(1); setPan({ x: 0, y: 0 })
+    setGraph(previous => ({ ...previous, ideas: [], edges: [] }))
+    void load()
   }
-  const selectedIdea = graph.ideas.find(idea => idea.id === selected)
-  const nearby = graph.edges.filter(edge => edge.source === selected || edge.target === selected)
+  const matches = useMemo(() => graph.ideas.filter(idea =>
+    [idea.title, idea.content, ...idea.tags].join(' ').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).reverse(), [graph.ideas, query])
+  const matchIds = new Set(matches.map(idea => idea.id))
+  const matchingEdges = graph.edges.filter(edge => matchIds.has(edge.source) && matchIds.has(edge.target))
+  const selectedIdea = matches.find(idea => idea.id === selected)
+  const nearby = matchingEdges.filter(edge => edge.source === selected || edge.target === selected)
   const neighbors = new Set(nearby.flatMap(edge => [edge.source, edge.target]))
-  const matches = graph.ideas.filter(idea => [idea.title, idea.content, ...idea.tags].join(' ').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).reverse()
   const displayed = useMemo(() => {
-    const all = query.trim() ? graph.ideas.filter(idea => [idea.title, idea.content, ...idea.tags].join(' ').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())) : graph.ideas
-    const ids = new Set(graph.edges.filter(edge => edge.source === selected || edge.target === selected).flatMap(edge => [edge.source, edge.target]))
-    if (selected) ids.add(selected)
-    const visible = new Set([...graph.ideas.filter(idea => ids.has(idea.id)), ...all.slice().reverse().filter(idea => !ids.has(idea.id))].slice(0, 80).map(idea => idea.id))
-    return graph.ideas.filter(idea => visible.has(idea.id))
-  }, [graph, query, selected])
+    const priority = new Set(graph.edges.filter(edge => edge.source === selected || edge.target === selected).flatMap(edge => [edge.source, edge.target]))
+    if (selected) priority.add(selected)
+    return [...matches.filter(idea => priority.has(idea.id)), ...matches.filter(idea => !priority.has(idea.id))].slice(0, 80)
+  }, [graph.edges, matches, selected])
   const positions = useMemo(() => layout(graph, displayed), [graph, displayed])
+  const scopeName = graph.collections.find(collection => collection.id === currentView)?.name ?? '未归档'
   function choose(id: string) { setSelected(id); setConfirmDelete(null) }
-  function toggle(id: string) { setChosen(previous => previous.includes(id) ? previous.filter(value => value !== id) : [...previous, id]) }
-  async function generate(event: FormEvent) {
-    event.preventDefault()
+  async function handleMoveIdea() {
+    if (!movingIdeaId) return
     await mutate(async () => {
-      const key = JSON.stringify({ ids: chosen, goal })
-      if (planRequest.current?.key !== key) planRequest.current = { key, id: crypto.randomUUID() }
-      const result = await api<{ entryId: number }>('/ideas/plan', { method: 'POST', body: { ids: chosen, goal, requestId: planRequest.current.id } })
-      if (alive.current) { setPlanEntry(result.entryId); setNotice('开发方案任务已保存，可在这里或 View 查看。') }
+      await moveIdea(movingIdeaId, moveTarget)
+      if (!alive.current) return
+      const targetName = moveTarget === null ? '未归档' : graph.collections.find(collection => collection.id === moveTarget)?.name
+      setNotice('已移动到“' + targetName + '”。')
+      setMovingIdeaId(null); setMoveTarget(null)
     })
+  }
+  function cancelNewCollection() {
+    setShowNewCollection(false); setNewCollectionName(''); setCollectionError('')
+    newCollectionTrigger.current?.focus()
+  }
+  async function handleCreateCollection(event: FormEvent) {
+    event.preventDefault()
+    const name = newCollectionName.trim()
+    if (!name) { setCollectionError('请输入灵感集名称。'); return }
+    if (graph.collections.some(collection => collection.name === name)) { setCollectionError('已存在同名灵感集。'); return }
+    setCollectionError('')
+    await mutate(async () => {
+      const { collection } = await createCollection({ name })
+      if (!alive.current) return
+      setGraph(previous => ({ ...previous, collections: [...previous.collections, collection] }))
+      cancelNewCollection()
+      switchView(collection.id)
+    }, false, e => {
+      if (e instanceof ApiError && e.status === 401) onExpired()
+      else setCollectionError(e instanceof Error ? e.message : '创建失败，请重试。')
+    })
+  }
+  async function handleUpdateCollection() {
+    if (!editingCollection) return
+    await mutate(async () => {
+      const description = editCollectionDesc.trim()
+      await updateCollection(editingCollection.id, {
+        name: editCollectionName.trim(),
+        ...(description === editingCollection.description ? {} : { description }),
+      })
+      if (alive.current) { setEditingCollection(null); setNotice('灵感集已更新。') }
+    })
+  }
+  async function handleDeleteCollection() {
+    if (!editingCollection || !window.confirm('确定要删除灵感集“' + editingCollection.name + '”吗？其中的灵感将回归未归档状态。')) return
+    await mutate(async () => {
+      await deleteCollection(editingCollection.id)
+      if (!alive.current) return
+      setGraph(previous => ({ ...previous, collections: previous.collections.filter(collection => collection.id !== editingCollection.id) }))
+      setEditingCollection(null)
+      if (viewRef.current === editingCollection.id) switchView(undefined)
+      else await load()
+      setNotice('灵感集已删除，灵感已回归未归档。')
+    }, false)
   }
   return <section className="idea-page" aria-labelledby="idea-page-title">
-    <div className="view-heading"><div><p className="eyebrow">让想法彼此连接</p><h1 id="idea-page-title">灵感图谱</h1>
-      <p className="form-description">记下一个想法，顺着关联找到可以一起实现的灵感。</p></div>
+    <div className="view-heading"><h1 id="idea-page-title">灵感图谱</h1>
       <button type="button" className="text-button" onClick={onBack}>返回主页</button></div>
     {error && <div role="alert" className="error-message">{error} <button className="text-button" onClick={() => { void load() }}>刷新图谱</button></div>}
     {notice && <p role="status" className="notice">{notice}</p>}
-    {!loaded && !error && <p role="status">正在读取灵感…</p>}
-    {loaded && !graph.modelConfigured && <p className="form-description">模型尚未配置，仍可保存和浏览灵感；配置后点击“重新分析关联”。</p>}
-    <div className="idea-layout">
-      <aside className="idea-library" aria-label="灵感库">
-        <form className="idea-card idea-form" onSubmit={save}>
-          <h2>记下一条灵感</h2>
-          <label>标题<input value={title} maxLength={80} required onChange={e => setTitle(e.target.value)} placeholder="例如：让阅读助手自动出题" /></label>
-          <label>灵感原文<textarea value={content} maxLength={2000} required onChange={e => setContent(e.target.value)} placeholder="它解决什么问题？可以怎样实现？" /></label>
-          <label>标签<input value={tags} maxLength={210} onChange={e => setTags(e.target.value)} placeholder="阅读，AI，学习（最多 8 个）" /></label>
-          <button type="submit" className="submit-button" disabled={busy || !title.trim() || !content.trim()}>保存灵感</button>
-        </form>
-        <details className="idea-card"><summary onClick={() => {
-          if (entries.length) return
-          void api<{ entries: Entry[] }>('/entries').then(data => { if (alive.current) setEntries(data.entries.filter(entry => entry.mode === 'input' && entry.text.length <= 2000)) }).catch(report)
-        }}>从已有愿望导入</summary>
-          <p className="form-description">由你选择导入，原愿望和计划保留。</p>
-          <label className="idea-field">已有愿望<select value={entryId} onChange={e => setEntryId(e.target.value)}><option value="">请选择愿望</option>
-            {entries.map(entry => <option key={entry.id} value={entry.id}>{entry.text.slice(0, 70)}</option>)}</select></label>
-          <button className="text-button" disabled={busy || !entryId} onClick={() => { void mutate(async () => {
-            const data = await api<{ idea: Idea }>('/ideas/import', { method: 'POST', body: { entryId: Number(entryId) } })
-            if (alive.current) { choose(data.idea.id); setNotice('愿望已加入灵感库，重复导入不会新增。') }
-          }) }}>导入选中愿望</button>
-        </details>
-        <div className="idea-list"><label className="idea-field">查找灵感<input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="搜索标题、内容或标签" /></label>
-          <p className="form-description">{matches.length} 条灵感 · {graph.edges.length} 条关联</p>
-          {!graph.ideas.length && <p className="form-description">先保存两条灵感，Agent 就能尝试寻找它们之间的联系。</p>}
-          {!!graph.ideas.length && !matches.length && <p className="form-description">没有找到相关灵感，试试其他关键词。</p>}
-          <ul>{matches.map(idea => <li key={idea.id}><button className="idea-list-item" aria-pressed={selected === idea.id} onClick={() => choose(idea.id)}>
-            <strong>{idea.title}</strong><small>{idea.tags.join(' · ') || '未添加标签'}</small></button></li>)}</ul>
+    <div className={'idea-layout' + (sidebarCollapsed ? ' idea-layout--collapsed' : '')}>
+      {mobileOpen && <button className="idea-archive-backdrop" aria-label="关闭归档遮罩" onClick={() => setMobileOpen(false)} />}
+      <aside ref={archiveRef} id="idea-archive" className={'idea-archive' + (mobileOpen ? ' idea-archive--open' : '')}
+        aria-label="归档" role={mobileOpen ? 'dialog' : undefined} aria-modal={mobileOpen || undefined}
+        onKeyDown={e => {
+          if (!mobileOpen) return
+          if (e.key === 'Escape') { e.preventDefault(); setMobileOpen(false) }
+          if (e.key === 'Tab') {
+            const controls = [...e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)')].filter(control => control.getClientRects().length)
+            const first = controls[0], last = controls.at(-1)
+            if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last?.focus() }
+            else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus() }
+          }
+        }}>
+        <div className="idea-archive-heading"><h2>归档</h2>
+          <button className="idea-archive-toggle" aria-label={sidebarCollapsed ? '展开归档左栏' : '折叠归档左栏'} aria-expanded={!sidebarCollapsed}
+            aria-controls="idea-archive-content" title={sidebarCollapsed ? '展开归档左栏' : '折叠归档左栏'} onClick={() => setSidebarCollapsed(value => !value)}>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+              <path d={sidebarCollapsed ? 'M6 4 10 8 6 12' : 'M10 4 6 8 10 12'} />
+            </svg>
+          </button>
+          <button className="idea-archive-close" aria-label="关闭归档" onClick={() => setMobileOpen(false)}>×</button>
+        </div>
+        <div id="idea-archive-content" className="idea-archive-content" hidden={sidebarCollapsed && !mobileOpen}>
+          <nav className="idea-archive-list" aria-label="切换灵感集">
+            <button className={'idea-archive-item' + (currentView === undefined ? ' active' : '')} aria-current={currentView === undefined ? 'page' : undefined}
+              disabled={busy} onClick={() => switchView(undefined)}>未归档</button>
+            {graph.collections.map(collection => <div className="idea-archive-row" key={collection.id}>
+              <button className={'idea-archive-item' + (currentView === collection.id ? ' active' : '')} title={collection.name}
+                aria-current={currentView === collection.id ? 'page' : undefined} disabled={busy} onClick={() => switchView(collection.id)}><span>{collection.name}</span></button>
+              <button className="idea-archive-menu" title={'编辑灵感集：' + collection.name} aria-label={'编辑灵感集：' + collection.name}
+                disabled={busy} onClick={() => {
+                  setMobileOpen(false)
+                  setEditCollectionName(collection.name); setEditCollectionDesc(collection.description)
+                  setEditingCollection(collection)
+                }}>⋯</button>
+            </div>)}
+          </nav>
+          <div className="idea-archive-create">
+            <button ref={newCollectionTrigger} className="idea-new-collection" disabled={busy} aria-expanded={showNewCollection}
+              aria-controls="idea-new-collection-form" onClick={() => { setShowNewCollection(true); collectionInput.current?.focus() }}>＋ 新建灵感集</button>
+            {showNewCollection && <form id="idea-new-collection-form" onSubmit={handleCreateCollection}>
+              <label htmlFor="idea-collection-name">灵感集名称</label>
+              <input ref={collectionInput} id="idea-collection-name" maxLength={50} value={newCollectionName} disabled={busy}
+                aria-invalid={!!collectionError} aria-describedby={collectionError ? 'idea-collection-error' : undefined}
+                placeholder="输入名称" onChange={e => { setNewCollectionName(e.target.value); setCollectionError('') }} />
+              {collectionError && <p id="idea-collection-error" role="alert">{collectionError}</p>}
+              <div className="idea-create-actions"><button type="submit" disabled={busy || !newCollectionName.trim()}>{busy ? '创建中…' : '创建'}</button>
+                <button type="button" disabled={busy} onClick={cancelNewCollection}>取消</button></div>
+            </form>}
+          </div>
         </div>
       </aside>
       <div className="idea-main">
-        <div className="idea-map-wrap">
+        <section className="idea-card idea-list" aria-labelledby="idea-search-title">
+          <div className="idea-search-heading"><h2 id="idea-search-title">查找灵感</h2>
+            <button ref={archiveTrigger} className="idea-archive-open" aria-controls="idea-archive" aria-expanded={mobileOpen} onClick={() => setMobileOpen(true)}>归档</button></div>
+          <label className="idea-field"><span>在“{scopeName}”中查找</span><input type="search" value={query} disabled={!loaded}
+            onChange={e => { setQuery(e.target.value); setSelected(null); setConfirmDelete(null) }} placeholder="搜索标题、内容或标签" /></label>
+          {loaded && <p className="form-description">{matches.length} 条灵感 · {matchingEdges.length} 条关联</p>}
+          <ul>{matches.map(idea => <li key={idea.id}><button className="idea-list-item" aria-pressed={selected === idea.id} onClick={() => choose(idea.id)}>
+            <strong>{idea.title}</strong><small>{idea.tags.join(' · ') || '未添加标签'}</small></button></li>)}</ul>
+        </section>
+        <section className="idea-map-wrap" aria-labelledby="idea-map-title">
+          <div className="idea-map-heading"><h2 id="idea-map-title">灵感图谱</h2><span title={scopeName}>{scopeName}</span></div>
           <div className="idea-map-tools"><span>虚线：Agent 建议 · 实线：已确认 · 箭头：依赖方向</span><div>
             <button className="text-button" aria-label="缩小图谱" disabled={zoom <= .7} onClick={() => setZoom(z => Math.max(.7, z - .25))}>−</button>
             <button className="text-button" aria-label="放大图谱" disabled={zoom >= 2.5} onClick={() => setZoom(z => Math.min(2.5, z + .25))}>＋</button>
             <button className="text-button" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }) }}>复位</button>
           </div></div>
-          <svg className="idea-map" viewBox={`${450 - 450 / zoom - pan.x} ${280 - 280 / zoom - pan.y} ${900 / zoom} ${560 / zoom}`}
+          {!matches.length && <div className="idea-map-empty" role="status">
+            {!loaded ? (error ? '灵感暂未加载，请重试。' : '正在读取灵感…') : query.trim() ? <><p>未找到相关灵感</p><button className="text-button" onClick={() => setQuery('')}>清空搜索</button></> : <><p>{currentView === undefined ? '暂无未归档灵感' : '这个灵感集还没有灵感'}</p><small>可在主页通过 #灵感 收录，或将已有灵感移动到这里。</small></>}
+          </div>}
+          {!!matches.length && <svg className="idea-map" viewBox={[450 - 450 / zoom - pan.x, 280 - 280 / zoom - pan.y, 900 / zoom, 560 / zoom].join(' ')}
             aria-label="灵感关系图，可点击节点，拖动空白处移动" role="group"
             onPointerDown={e => {
               if ((e.target as Element).closest('[data-idea-node]')) return
@@ -162,8 +288,8 @@ export function IdeaGraphPage({ onBack, onExpired }: { onBack: () => void; onExp
               const width = e.currentTarget.getBoundingClientRect().width || 900
               setPan({ x: drag.current.px + (e.clientX - drag.current.x) * 900 / width / zoom, y: drag.current.py + (e.clientY - drag.current.y) * 900 / width / zoom })
             }} onPointerUp={() => { drag.current = null }} onPointerCancel={() => { drag.current = null }}>
-            <defs><marker id="idea-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#82947b" /></marker></defs>
-            {graph.edges.map(edge => {
+            <defs><marker id="idea-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#8a8e99" /></marker></defs>
+            {matchingEdges.map(edge => {
               const a = positions.get(edge.source), b = positions.get(edge.target)
               if (!a || !b) return null
               const distance = Math.max(1, Math.hypot(b.x - a.x, b.y - a.y)), inset = 23 / distance
@@ -175,17 +301,24 @@ export function IdeaGraphPage({ onBack, onExpired }: { onBack: () => void; onExp
               const point = positions.get(idea.id)!
               return <g key={idea.id} data-idea-node="true" role="button" tabIndex={0} aria-label={'查看灵感：' + idea.title} aria-pressed={selected === idea.id}
                 className={'idea-node' + (selected === idea.id ? ' idea-node--selected' : '')} opacity={!selected || selected === idea.id || neighbors.has(idea.id) ? 1 : .35}
-                transform={`translate(${point.x},${point.y})`} onClick={() => choose(idea.id)} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(idea.id) } }}>
+                transform={'translate(' + point.x + ',' + point.y + ')'} onClick={() => choose(idea.id)} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(idea.id) } }}>
                 <title>{idea.title}</title><circle r={selected === idea.id ? 20 : 15} /><circle className="idea-node-core" r="4" />
                 <text y="38" textAnchor="middle">{idea.title.length > 13 ? idea.title.slice(0, 12) + '…' : idea.title}</text>
               </g>
             })}
-            {!graph.ideas.length && <text x="450" y="280" textAnchor="middle" className="idea-map-empty">从左侧记下第一条灵感</text>}
-          </svg>
-          <p className="idea-map-caption">点击圆点查看原文与关联理由，拖动空白处移动图谱。{displayed.length < graph.ideas.length && ` 当前绘制 ${displayed.length}/${graph.ideas.length} 条，可搜索或选择其他灵感。`}</p>
-        </div>
-        {selectedIdea ? <article className="idea-card idea-detail">
-          <div className="view-section-heading"><h2>{selectedIdea.title}</h2><button className="text-button" onClick={() => toggle(selectedIdea.id)} disabled={!chosen.includes(selectedIdea.id) && chosen.length >= 8}>{chosen.includes(selectedIdea.id) ? '移出灵感集' : '加入灵感集'}</button></div>
+          </svg>}
+          <p className="idea-map-caption">点击圆点查看原文与关联理由，拖动空白处移动图谱。{displayed.length < matches.length && ' 当前绘制 ' + displayed.length + '/' + matches.length + ' 条，可搜索或选择其他灵感。'}</p>
+        {selectedIdea && <article className="idea-card idea-detail">
+          <div className="view-section-heading"><h2>{selectedIdea.title}</h2></div>
+          <div className="idea-detail-header">
+            <span className="idea-collection-badge">
+              {selectedIdea.collectionId === null
+                ? '📥 未归档'
+                : `📁 ${graph.collections.find(c => c.id === selectedIdea.collectionId)?.name ?? '未知灵感集'}`
+              }
+            </span>
+            <button className="text-button" onClick={() => { setMovingIdeaId(selectedIdea.id); setMoveTarget(selectedIdea.collectionId) }}>移动到...</button>
+          </div>
           <p className="idea-tags">{selectedIdea.tags.map(tag => <span key={tag}>{tag}</span>)}</p>
           <p className="view-text">{selectedIdea.content}</p>
           {selectedIdea.summary && <p className="form-description">Agent 摘要：{selectedIdea.summary}</p>}
@@ -204,60 +337,83 @@ export function IdeaGraphPage({ onBack, onExpired }: { onBack: () => void; onExp
               <p>{edge.reason}</p><div className="form-actions">
                 {edge.status === 'suggested' && <button disabled={busy} className="text-button" onClick={() => { void mutate(async () => { await api('/idea-edges/' + edge.id, { method: 'PATCH', body: { status: 'confirmed' } }) }) }}>确认关联</button>}
                 <button disabled={busy} className="text-button" onClick={() => { void mutate(async () => { await api('/idea-edges/' + edge.id, { method: 'PATCH', body: { status: 'rejected' } }) }) }}>忽略关联</button>
-                <button disabled={!chosen.includes(other.id) && chosen.length >= 8} className="text-button" onClick={() => toggle(other.id)}>{chosen.includes(other.id) ? '移出灵感集' : '加入灵感集'}</button>
               </div></li>
           })}</ul>
-          {confirmDelete === selectedIdea.id ? <div className="idea-delete-confirm"><p>删除这条灵感及其关联？原愿望和已生成的计划会保留。</p>
-            <button className="text-button" disabled={busy} onClick={() => { void mutate(async () => { await api('/ideas/' + selectedIdea.id, { method: 'DELETE', body: {} }); if (alive.current) { setSelected(null); setConfirmDelete(null) } }) }}>确认删除灵感</button>
+          {confirmDelete === selectedIdea.id ? <div className="idea-delete-confirm"><p>删除这条灵感及其关联？对应的输入愿望会从愿望列表移除，已生成的计划和工作记录会保留。</p>
+            <button className="text-button" disabled={busy} onClick={() => { void mutate(async () => { await deleteIdea(selectedIdea.id) }) }}>确认删除灵感</button>
             <button className="text-button" onClick={() => setConfirmDelete(null)}>保留灵感</button></div>
             : <button className="text-button idea-delete" onClick={() => setConfirmDelete(selectedIdea.id)}>删除灵感</button>}
-        </article> : <div className="idea-card"><p className="form-description">选择一个节点，查看灵感原文、来源与关联理由。</p></div>}
-        <form className="idea-card idea-form" onSubmit={generate}>
-          <h2>我的灵感集 <small>{chosen.length}/8</small></h2><p className="form-description">沿关联挑选你想结合的想法，再交给 Agent 生成开发方案。</p>
-          <ul className="idea-collection">{chosen.map(id => <li key={id}>{graph.ideas.find(idea => idea.id === id)?.title}<button type="button" className="text-button" onClick={() => toggle(id)}>移除</button></li>)}</ul>
-          <label>这次想做什么<textarea value={goal} maxLength={500} required onChange={e => setGoal(e.target.value)} placeholder="例如：把这些想法结合成一个两周内可演示的阅读工具" /></label>
-          <button className="submit-button" disabled={busy || !chosen.length || !goal.trim()}>围绕灵感集生成开发方案</button>
-        </form>
-        {planEntry && <IdeaPlan key={planEntry} entryId={planEntry} onExpired={onExpired} />}
+        </article>}
+
+        </section>
       </div>
     </div>
+    {movingIdeaId && (
+      <div className="dialog-overlay" onClick={() => setMovingIdeaId(null)}>
+        <div role="dialog" aria-modal="true" aria-label="移动灵感" className="dialog-box small" onClick={e => e.stopPropagation()}>
+          <h3>移动灵感</h3>
+          <div className="move-options">
+            <button
+              className={moveTarget === null ? 'move-option active' : 'move-option'}
+              onClick={() => setMoveTarget(null)}
+            >
+              📥 未归档
+            </button>
+            {graph.collections.map(col => (
+              <button
+                key={col.id}
+                className={moveTarget === col.id ? 'move-option active' : 'move-option'}
+                onClick={() => setMoveTarget(col.id)}
+              >
+                📁 {col.name}
+              </button>
+            ))}
+          </div>
+          <div className="dialog-actions">
+            <button disabled={busy} onClick={() => setMovingIdeaId(null)}>取消</button>
+            <button disabled={busy} onClick={handleMoveIdea}>确认移动</button>
+          </div>
+        </div>
+      </div>
+    )}
+    {editingCollection && (
+      <div className="dialog-overlay" onClick={() => setEditingCollection(null)}>
+        <div role="dialog" aria-modal="true" aria-label="编辑灵感集" className="dialog-box" onClick={e => e.stopPropagation()}>
+          <h3>编辑灵感集</h3>
+          <div className="dialog-form">
+            <div className="form-row">
+              <label>名称：</label>
+              <input
+                type="text"
+                maxLength={50}
+                value={editCollectionName}
+                onChange={e => setEditCollectionName(e.target.value)}
+              />
+            </div>
+            <div className="form-row">
+              <label>描述：</label>
+              <textarea
+                maxLength={500}
+                value={editCollectionDesc}
+                onChange={e => setEditCollectionDesc(e.target.value)}
+                rows={3}
+              />
+            </div>
+          </div>
+          <div className="dialog-actions">
+            <button
+              className="danger-btn"
+              onClick={handleDeleteCollection}
+              disabled={busy}
+            >
+              删除灵感集
+            </button>
+            <div className="spacer"></div>
+            <button onClick={() => setEditingCollection(null)}>取消</button>
+            <button onClick={handleUpdateCollection} disabled={busy}>保存</button>
+          </div>
+        </div>
+      </div>
+    )}
   </section>
-}
-
-function IdeaPlan({ entryId, onExpired }: { entryId: number; onExpired: () => void }) {
-  const [state, setState] = useState<PlanState>({ entryId, loading: true, error: '', result: null })
-  const [retry, setRetry] = useState(0), [busy, setBusy] = useState(false), [actionError, setActionError] = useState('')
-  const alive = useRef(true)
-  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
-  useEffect(() => {
-    const abort = new AbortController()
-    let timer: ReturnType<typeof setTimeout>
-    async function load() {
-      try {
-        const result = await api<AgentPlanResponse>('/entries/' + entryId + '/plan', { signal: abort.signal })
-        if (abort.signal.aborted) return
-        setState({ entryId, loading: false, error: '', result })
-        if (['queued', 'running'].includes(result.status)) timer = setTimeout(() => { void load() }, 2000)
-      } catch (e) {
-        if (abort.signal.aborted) return
-        if (e instanceof ApiError && e.status === 401) onExpired()
-        else setState(previous => ({ ...previous, loading: false, error: e instanceof Error ? e.message : '状态读取失败。' }))
-      }
-    }
-    void load()
-    return () => { abort.abort(); clearTimeout(timer) }
-  }, [entryId, retry, onExpired])
-  return <AgentPlanPanel state={state} showResult onRefresh={() => setRetry(v => v + 1)} busy={busy} actionError={actionError}
-    onAction={async (action, text) => {
-      if (busy) return
-      setBusy(true); setActionError('')
-      try {
-        await api('/entries/' + entryId + '/plan/' + action, { method: 'POST', body: { taskId: state.result?.taskId, questionId: state.result?.question?.id, text } })
-        if (alive.current) setRetry(v => v + 1)
-      } catch (e) {
-        if (!alive.current) return
-        if (e instanceof ApiError && e.status === 401) onExpired()
-        else setActionError(e instanceof Error ? e.message : '操作失败。')
-      } finally { if (alive.current) setBusy(false) }
-    }} />
 }

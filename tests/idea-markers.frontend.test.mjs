@@ -49,6 +49,8 @@ test('输入灵感标记：当前段落插入、空标记校验、失败保留�
   try {
     await render(1)
     assert.ok(button('插入 #灵感'))
+    assert.match(document.querySelector('#idea-marker-help').textContent, /#灵感\[灵感集名称\].*自动创建/)
+    assert.ok([...document.querySelectorAll('.examples button')].some(button => button.textContent.includes('#灵感[阅读助手]')))
     await fill('第一段普通愿望\n\n第二段灵感\n继续说明')
     field().setSelectionRange(17, 17)
     await mark()
@@ -63,10 +65,22 @@ test('输入灵感标记：当前段落插入、空标记校验、失败保留�
     assert.equal(submissions.length, 0)
     assert.match(document.querySelector('[role="alert"]').textContent, /需要填写内容/)
     assert.equal(field().value, '#灵感\n\n普通愿望')
+    for (const text of ['#灵感[] 内容', '#灵感[缺括号 内容', '#灵感 [缺括号 内容', '#灵感[名称]', '#灵感[' + '字'.repeat(51) + '] 内容']) {
+      await fill(text); await submit()
+      assert.equal(submissions.length, 0)
+      assert.equal(field().value, text)
+      assert.match(document.querySelector('[role="alert"]').textContent, /名称需为|格式不正确|需要填写内容/)
+    }
+    const archived = '#灵感 [阅读助手]阅读助手和间隔复习'
+    await fill(archived)
+    field().setSelectionRange(archived.length, archived.length)
+    await mark()
+    assert.equal(field().value, archived)
+    assert.equal(field().selectionStart, archived.length)
     await fill('字'.repeat(2000)); await mark()
     assert.equal(field().value.length, 2000)
     assert.match(document.querySelector('[role="alert"]').textContent, /超过 2000/)
-    const raw = '#灵感 阅读助手和间隔复习\n\n我想买通勤包'
+    const raw = archived + '\n\n我想买通勤包'
     await fill(raw); await submit()
     assert.equal(field().value, raw)
     assert.equal(submissions.length, 1)

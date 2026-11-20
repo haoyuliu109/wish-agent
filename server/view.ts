@@ -3,6 +3,8 @@ import type { AgentPlan, AgentQuestion, AgentStatus, Source, ViewAgentRun, ViewA
 import { TaskError } from './agent/tasks.ts'
 import type { MemoryService } from './agent/memory.ts'
 import type { createBatchService } from './batches.ts'
+import { readPlanIdeas } from './planIdeas.ts'
+import { readPlanWish } from './wishes.ts'
 
 type RunRow = {
   id: string; entry_id: number; text: string; status: AgentStatus; stage: string; message: string
@@ -40,6 +42,7 @@ export function createViewService(db: DatabaseSync, memory?: MemoryService, batc
         SELECT 'entry:' || e.id AS key, e.mode AS kind, e.text, e.created_at, e.id AS entry_id,
           (SELECT id FROM agent_tasks WHERE entry_id = e.id AND user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1) AS task_id, NULL AS question, NULL AS batch_id
           FROM entries e WHERE e.user_id = ?
+          AND NOT EXISTS (SELECT 1 FROM wish_deletions d WHERE d.entry_id=e.id AND d.user_id=e.user_id)
         UNION ALL
         SELECT 'answer:' || a.task_id || ':' || a.question_id, 'answer', a.answer, a.created_at, t.entry_id, t.id, a.question, NULL
           FROM agent_answers a JOIN agent_tasks t ON t.id = a.task_id WHERE t.user_id = ?
@@ -48,6 +51,7 @@ export function createViewService(db: DatabaseSync, memory?: MemoryService, batc
       ) SELECT * FROM records WHERE (? IS NULL OR created_at < ? OR (created_at = ? AND key < ?))
         ORDER BY created_at DESC, key DESC LIMIT 21`).all(userId, userId, userId, userId, after?.[0] ?? null, after?.[0] ?? null, after?.[0] ?? null, after?.[1] ?? null) as UserRow[]
       return page(rows, row => ({ id: row.key, kind: row.kind, text: row.text, createdAt: iso(row.created_at), entryId: row.entry_id, taskId: row.task_id, question: row.question,
+        ...(row.kind === 'input' && row.entry_id ? { sourceWish: readPlanWish(db, userId, row.entry_id) } : {}),
         ...(row.batch_id && batches ? { batch: batches.get(row.batch_id, userId) } : {}) }))
     },
     runs(userId: number, value: unknown): ViewPage<ViewAgentRun> {
@@ -66,7 +70,7 @@ export function createViewService(db: DatabaseSync, memory?: MemoryService, batc
         .map(answer => ({ question: answer.question as string, answer: answer.answer as string, createdAt: iso(Number(answer.created_at)) }))
       const plan = row.plan ? JSON.parse(row.plan) as AgentPlan : null
       for (const event of events) if (event.data.plan && memory) event.data.plan = memory.references(userId, event.data.plan)!
-      return { ...summary(row), plan: memory?.references(userId, plan) ?? plan,
+      return { ...summary(row), sourceIdeas: readPlanIdeas(db, userId, row.entry_id), sourceWish: readPlanWish(db, userId, row.entry_id), plan: memory?.references(userId, plan) ?? plan,
         question: row.question ? JSON.parse(row.question) as AgentQuestion : null, message: row.message,
         progress: JSON.parse(row.progress) as string[], sources: JSON.parse(row.sources) as Source[], answers, events,
         legacy: !events.some(event => event.kind === 'created') }
