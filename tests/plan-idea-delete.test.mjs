@@ -58,8 +58,8 @@ test('计划末尾删除原始灵感：来源绑定、取消、失败重试、�
       assert.equal(requests.length, count + 1)
       assert.equal(button('正在删除…').disabled, true)
       assert.equal(button('取消').disabled, true)
-      assert.equal(requests.at(-1).path, '/api/ideas/real-source-id')
-      assert.equal(requests.at(-1).options.method, 'DELETE')
+      assert.equal(requests.at(-1).path, '/api/ideas/real-source-id/delete')
+      assert.equal(requests.at(-1).options.method, 'POST')
       assert.deepEqual(JSON.parse(requests.at(-1).options.body), {})
       await act(async () => resolve(new Response(null, { status: 204 })))
       assert.equal(document.querySelector('dialog'), null)
@@ -75,7 +75,7 @@ test('计划末尾删除原始灵感：来源绑定、取消、失败重试、�
       await click('删除这条灵感', document.querySelectorAll('.plan-idea-action')[1])
       assert.match(document.querySelector('dialog').textContent, /另一条灵感/)
       await click('删除')
-      assert.equal(requests.at(-1).path, '/api/ideas/another-source-id')
+      assert.equal(requests.at(-1).path, '/api/ideas/another-source-id/delete')
       assert.equal(document.querySelectorAll('.plan-idea-action')[0].querySelector('button').disabled, false)
       assert.equal(document.querySelectorAll('.plan-idea-action')[1].querySelector('button').textContent, '灵感已删除')
       response = () => new Response(null, { status: 204 })
@@ -96,7 +96,7 @@ test('计划末尾删除原始灵感：来源绑定、取消、失败重试、�
       assert.match(document.querySelector('.plan-dialog').textContent, /保留的计划正文/)
       await click('删除这条灵感')
       await click('删除')
-      assert.equal(requests.at(-1).path, '/api/ideas/real-source-id')
+      assert.equal(requests.at(-1).path, '/api/ideas/real-source-id/delete')
       assert.equal(document.querySelectorAll('dialog').length, 1)
       assert.equal(button('灵感已删除').disabled, true)
       await click('关闭')
@@ -118,7 +118,7 @@ test('计划末尾删除原始灵感：来源绑定、取消、失败重试、�
         if (path === '/api/view/agent-runs') return Response.json({ items: [run], nextCursor: null })
         if (path === '/api/view/agent-runs/wish-13') return Response.json({ ...run, plan, sourceIdeas: [], sourceWish: { ...wish, deleted },
           question: null, message: '', progress: [], sources: [], answers: [], events: [], legacy: false })
-        if (path === '/api/entries/13' && options.method === 'DELETE') {
+        if (path === '/api/entries/13/delete' && options.method === 'POST') {
           if (fail) return Response.json({ error: '暂时删除失败' }, { status: 500 })
           deleted = true; return Response.json({ ideaIds: [] })
         }
@@ -130,9 +130,9 @@ test('计划末尾删除原始灵感：来源绑定、取消、失败重试、�
       assert.equal(users.querySelectorAll('.view-card').length, 3)
       assert.ok(button('删除这条愿望', users.querySelectorAll('.view-card')[0]))
       assert.equal(button('删除这条愿望', users.querySelectorAll('.view-card')[1]), undefined)
-      const before = requests.filter(request => request.options.method === 'DELETE').length
+      const before = requests.filter(request => request.options.method === 'POST').length
       await click('删除这条愿望', users); await click('取消')
-      assert.equal(requests.filter(request => request.options.method === 'DELETE').length, before)
+      assert.equal(requests.filter(request => request.options.method === 'POST').length, before)
       await click('查看关联任务', users)
       assert.match(agents.textContent, /保留的计划正文/)
       await click('删除这条愿望', users); await click('删除')

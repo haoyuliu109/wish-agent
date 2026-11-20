@@ -57,7 +57,7 @@ export function ProfileEditor({ user, onSaved, onClose, onExpired }: {
     if (pending) return
     setPending(true); setError(''); setNotice('')
     try {
-      await api<void>('/me/profile', { method: 'DELETE', body: {} })
+      await api<void>('/me/profile/delete', { method: 'POST', body: {} })
       const blank = emptyProfile()
       setProfile(blank); setSnapshot(null); setConfirm(null); setConflicted(false)
       onSaved({ ...user, profile: blank })

@@ -24,12 +24,13 @@ test('统一画像：五字段、元信息、保存停留、冲突保留草稿�
   let conflict = false, expired = false, offline = false
   const user = { id: 1, username: 'Alice', profile: { ...blank } }
   globalThis.fetch = async (url, options) => {
-    assert.equal(url, options.method === 'POST' ? '/api/me/profile/update' : '/api/me/profile')
+    assert.equal(url, options.method === 'GET' ? '/api/me/profile' : (url.endsWith('/delete') ? '/api/me/profile/delete' : '/api/me/profile/update'))
     assert.notEqual(options.method, 'PATCH', '画像保存应兼容魔搭入口')
+    assert.notEqual(options.method, 'DELETE', '画像清空应兼容魔搭入口')
     if (expired) return Response.json({ error: '请先登录。' }, { status: 401 })
     if (offline) throw new Error('offline')
     if (options.method === 'GET') { reads++; return Response.json(snapshot()) }
-    if (options.method === 'POST') {
+    if (url.endsWith('/update') && options.method === 'POST') {
       const body = JSON.parse(options.body)
       assert.equal(body.revision, revision)
       assert.deepEqual(Object.keys(body.profile), ['skills'])
@@ -38,7 +39,7 @@ test('统一画像：五字段、元信息、保存停留、冲突保留草稿�
       fields.skills = { ...fields.skills, version: fields.skills.version + 1, source: 'manual' }
       return Response.json(snapshot())
     }
-    assert.equal(options.method, 'DELETE')
+    assert.equal(options.method, 'POST')
     deletes++; profile = { ...blank }; revision++
     return new Response(null, { status: 204 })
   }

@@ -60,6 +60,8 @@ test('灵感接口要求登录、严格校验、账号隔离、愿望导入幂�
     assert.equal((await f.request('/ideas', b)).data.ideas.length, 0)
     assert.equal((await f.request('/ideas/' + first.id + '/analyze', b, {})).status, 404)
     assert.equal((await f.request('/ideas/' + first.id, b, {}, 'DELETE')).status, 404)
+    assert.equal((await f.request('/ideas/' + first.id + '/delete', undefined, {})).status, 401)
+    assert.equal((await f.request('/ideas/' + first.id + '/delete', b, {})).status, 404)
     assert.equal((await f.request('/ideas', a, { ...idea(''), title: ' ' })).status, 400)
     assert.equal((await f.request('/ideas', a, { ...idea('a'), content: 'a'.repeat(2001) })).status, 400)
     assert.equal((await f.request('/ideas', a, { ...idea('a'), userId: 2 })).status, 400)
@@ -248,7 +250,7 @@ test('计划来源从旧数据库回填；删除后跨重启保留来源状态�
     assert.deepEqual((await f.request<AgentPlanResponse>('/entries/' + entry.id + '/plan', a)).data.sourceIdeas, [importedSource])
     const migrated = (await f.request<AgentPlanResponse>('/entries/' + saved.data.entryId + '/plan', a)).data
     assert.deepEqual(migrated.sourceIdeas, [importedSource, { id: second.id, title: second.title, deleted: false }])
-    assert.equal((await f.request('/ideas/' + imported.id, a, {}, 'DELETE')).status, 204)
+    assert.equal((await f.request('/ideas/' + imported.id + '/delete', a, {})).status, 204)
     const path = '/view/agent-runs/' + migrated.taskId
     const detail = (await f.request<ViewAgentRunDetail>(path, a)).data
     assert.deepEqual(detail.sourceIdeas, [{ ...importedSource, deleted: true }, { id: second.id, title: second.title, deleted: false }])

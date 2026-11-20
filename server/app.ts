@@ -237,10 +237,12 @@ export function createApp(options: {
     currentUser(req)
     res.status(410).json({ error: '个人记忆已整合到个人画像，请刷新页面后编辑画像。' })
   })
-  app.delete('/api/me/profile', (req, res) => {
+  function deleteProfile(req: Request, res: Response) {
     memory.remove(currentUser(req).id)
     res.status(204).end()
-  })
+  }
+  app.delete('/api/me/profile', deleteProfile)
+  app.post('/api/me/profile/delete', deleteProfile)
   function entryResult(row: { id: number; mode: Entry['mode']; text: string; created_at: number }): Entry {
     return { id: row.id, mode: row.mode, text: row.text, createdAt: new Date(row.created_at).toISOString() }
   }
@@ -283,9 +285,11 @@ export function createApp(options: {
       ORDER BY created_at DESC, id DESC`).all(user.id)
     res.json({ entries: rows.map(row => entryResult(row as Parameters<typeof entryResult>[0])) })
   })
-  app.delete('/api/entries/:entryId', (req, res) => {
+  function deleteEntry(req: Request, res: Response) {
     res.json(removeWish(db, currentUser(req).id, planEntryId(req)))
-  })
+  }
+  app.delete('/api/entries/:entryId', deleteEntry)
+  app.post('/api/entries/:entryId/delete', deleteEntry)
   app.post('/api/wish-batches', (req, res) => {
     const user = currentUser(req)
     const body = object(req.body)
@@ -344,10 +348,12 @@ export function createApp(options: {
   }
   app.patch('/api/idea-collections/:id', updateIdeaCollection)
   app.post('/api/idea-collections/:id/update', updateIdeaCollection)
-  app.delete('/api/idea-collections/:id', (req, res) => {
+  function deleteIdeaCollection(req: Request, res: Response) {
     ideas.removeCollection(currentUser(req).id, String(req.params.id))
     res.status(204).end()
-  })
+  }
+  app.delete('/api/idea-collections/:id', deleteIdeaCollection)
+  app.post('/api/idea-collections/:id/delete', deleteIdeaCollection)
   app.post('/api/ideas/:id/move', (req, res) => {
     const body = object(req.body)
     const collectionId = body.collectionId === null ? null : String(body.collectionId)
@@ -380,10 +386,12 @@ export function createApp(options: {
   }
   app.patch('/api/idea-edges/:id', updateIdeaEdge)
   app.post('/api/idea-edges/:id/update', updateIdeaEdge)
-  app.delete('/api/ideas/:id', (req, res) => {
+  function deleteIdea(req: Request, res: Response) {
     ideas.remove(currentUser(req).id, String(req.params.id))
     res.status(204).end()
-  })
+  }
+  app.delete('/api/ideas/:id', deleteIdea)
+  app.post('/api/ideas/:id/delete', deleteIdea)
   app.use('/api', (_req, res) => { res.status(404).json({ error: '接口不存在。' }) })
   const errors: ErrorRequestHandler = (error: unknown, _req, res, _next) => {
     if (error instanceof HttpError || error instanceof TaskError || error instanceof MemoryError || error instanceof IdeaError || error instanceof WishError) { res.status(error.status).json({ error: error.message }); return }

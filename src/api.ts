@@ -58,7 +58,7 @@ export async function updateCollection(id: string, data: { name?: string; descri
 }
 
 export async function deleteCollection(id: string): Promise<void> {
-  return api<void>(`/idea-collections/${encodeURIComponent(id)}`, { method: 'DELETE', body: {} })
+  return api<void>(`/idea-collections/${encodeURIComponent(id)}/delete`, { method: 'POST', body: {} })
 }
 
 export async function moveIdea(ideaId: string, collectionId: string | null): Promise<void> {
@@ -69,14 +69,14 @@ export const ideaDeletedEvent = 'wish-agent:idea-deleted'
 export const wishDeletedEvent = 'wish-agent:wish-deleted'
 
 export async function deleteWish(entryId: number): Promise<void> {
-  const result = await api<{ ideaIds: string[] }>('/entries/' + entryId, { method: 'DELETE', body: {} })
+  const result = await api<{ ideaIds: string[] }>('/entries/' + entryId + '/delete', { method: 'POST', body: {} })
   for (const id of result.ideaIds) window.dispatchEvent(new window.CustomEvent(ideaDeletedEvent, { detail: { id } }))
   window.dispatchEvent(new window.CustomEvent(wishDeletedEvent, { detail: { entryId } }))
 }
 
 export async function deleteIdea(id: string): Promise<void> {
   try {
-    await api<void>('/ideas/' + encodeURIComponent(id), { method: 'DELETE', body: {} })
+    await api<void>('/ideas/' + encodeURIComponent(id) + '/delete', { method: 'POST', body: {} })
   } catch (error) {
     if (!(error instanceof ApiError && error.status === 404)) throw error
   }

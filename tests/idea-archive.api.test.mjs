@@ -57,7 +57,12 @@ test('归档接口：创建和重名校验、范围隔离、移动、改名、�
     const restored = (await request('/ideas?collectionId=' + collection.id, cookie)).data
     assert.deepEqual(restored.ideas.map(item => item.id), [idea.id])
     assert.equal(restored.collections.find(item => item.id === collection.id).name, '阅读项目')
-    assert.equal((await request('/idea-collections/' + collection.id, cookie, {}, 'DELETE')).status, 204)
+    const deletePath = '/idea-collections/' + collection.id + '/delete'
+    assert.equal((await request(deletePath, undefined, {})).status, 401)
+    assert.equal((await request(deletePath, other, {})).status, 404)
+    assert.equal((await request(deletePath, cookie, {})).status, 204)
+    const legacy = (await request('/idea-collections', cookie, { name: '旧删除接口' })).data.collection
+    assert.equal((await request('/idea-collections/' + legacy.id, cookie, {}, 'DELETE')).status, 204)
     const unfiled = (await request('/ideas', cookie)).data
     assert.ok(unfiled.ideas.some(item => item.id === idea.id && item.collectionId === null))
     assert.ok(!unfiled.collections.some(item => item.id === collection.id))

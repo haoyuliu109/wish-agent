@@ -56,7 +56,12 @@ test('普通输入愿望可删除，输出不可删除；列表、推荐、检�
     assert.equal((await f.request('/entries/' + id, b, {}, 'DELETE')).status, 404)
     assert.equal((await f.request('/entries/' + output, a, {}, 'DELETE')).status, 404)
     assert.equal((await f.request('/entries/invalid', a, {}, 'DELETE')).status, 400)
-    assert.equal((await f.request('/entries/' + id, a, {}, 'DELETE')).status, 200)
+    const deletePath = '/entries/' + id + '/delete'
+    assert.equal((await f.request(deletePath, undefined, {})).status, 401)
+    assert.equal((await f.request(deletePath, b, {})).status, 404)
+    assert.equal((await f.request('/entries/' + output + '/delete', a, {})).status, 404)
+    assert.equal((await f.request('/entries/invalid/delete', a, {})).status, 400)
+    assert.equal((await f.request(deletePath, a, {})).status, 200)
     const entries = (await f.request<{ entries: { id: number }[] }>('/entries', a)).data.entries
     assert.deepEqual(entries.map(entry => entry.id).sort((a, b) => a - b), [other, output])
     assert.ok(!(await f.request<ViewPage<ViewUserRecord>>('/view/user-records', a)).data.items.some(item => item.kind === 'input' && item.entryId === id))

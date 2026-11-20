@@ -78,6 +78,7 @@ AGENT_CHECKPOINT_PATH=/mnt/workspace/wish-agent/agent-checkpoints.sqlite
 | 网页无法打开 | Docker 类型、监听 `0.0.0.0:7860`、构建和运行日志 |
 | 注册或保存返回“不允许的请求来源” | `APP_ORIGINS` 是否为当前独立应用的实际 HTTPS origin，保存后重新部署 |
 | 修改操作返回 `unauthorized method 'PATCH'` | 魔搭入口会拒绝 `PATCH`；网页应使用集合、画像和关联的 `POST .../update` 兼容接口，更新后刷新页面加载新版本 |
+| 删除操作返回 `unauthorized method 'DELETE'` | 魔搭入口也会拒绝 `DELETE`；网页的集合、灵感、愿望删除和画像清空使用 `POST .../delete` 兼容接口 |
 | 登录后又回到登录页 | 使用独立 HTTPS 应用页面；确认浏览器能保存会话 Cookie，避免 iframe 跨站限制 |
 | 显示模型未配置 | 是否配置全部模型变量与模型密钥，并重新部署；仅启用联网时需要搜索密钥 |
 | 模型或搜索调用失败 | 密钥额度、接口多轮工具调用支持、云端网络可达性与服务运行日志 |

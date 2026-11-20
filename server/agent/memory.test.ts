@@ -250,7 +250,9 @@ test('真实接口跨登录保存五字段、409、兼容写入、410、账号�
     assert.equal((await f.request<AgentPlanResponse>(path, alice)).data.plan!.memoryReferences!.some(ref => ref.id === snapshot.fields.skills.id), false)
     await f.request(path + '/run', alice, 'POST', { taskId: rerun.taskId }); await until(f, path, alice)
     assert.equal(inputs.at(-1)!.profile.skills, '')
-    await f.request('/me/profile', alice, 'DELETE', {})
+    assert.equal((await f.request('/me/profile/delete', undefined, 'POST', {})).status, 401)
+    assert.equal((await f.request('/me/profile/delete', alice, 'POST', {})).status, 204)
+    assert.equal((await f.request('/me/profile', bob, 'DELETE', {})).status, 204)
     const cleared = (await f.request<ProfileSnapshot>('/me/profile', alice)).data
     assert.deepEqual(cleared.profile, emptyProfile())
     assert.equal((await f.request<AgentPlanResponse>(path, alice)).data.plan!.body, plan.body)

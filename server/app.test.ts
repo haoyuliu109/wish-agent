@@ -153,7 +153,8 @@ test('写请求来源、限流和参数化查询', async () => {
   const f = await fixture({ rateLimitMax: 2 })
   try {
     assert.equal((await f.request('/auth/register', 'POST', signup(), undefined, 'https://untrusted.example')).status, 403)
-    for (const path of ['/me/profile/update', '/idea-collections/example/update', '/idea-edges/example/update']) {
+    for (const path of ['/me/profile/update', '/idea-collections/example/update', '/idea-edges/example/update',
+      '/me/profile/delete', '/idea-collections/example/delete', '/ideas/example/delete', '/entries/1/delete']) {
       assert.equal((await f.request(path, 'POST', {}, undefined, 'https://untrusted.example')).status, 403)
     }
     const sqlLikeName = "a' OR 1=1--"

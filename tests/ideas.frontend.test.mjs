@@ -26,6 +26,7 @@ test('灵感图谱：归档左栏、范围搜索、新建、移动、请求竞�
     const body = options.body ? JSON.parse(options.body) : null
     requests.push({ path, method: options.method, body })
     assert.notEqual(options.method, 'PATCH', '页面修改操作应兼容魔搭入口')
+    assert.notEqual(options.method, 'DELETE', '页面删除操作应兼容魔搭入口')
     if (expired) return Response.json({ error: '请先登录。' }, { status: 401 })
     const url = new URL(path, 'http://localhost')
     if (url.pathname === '/api/ideas' && options.method === 'GET') {
@@ -45,8 +46,9 @@ test('灵感图谱：归档左栏、范围搜索、新建、移动、请求竞�
       return Response.json({ collection }, { status: 201 })
     }
     if (path.startsWith('/api/idea-collections/')) {
-      const id = path.endsWith('/update') ? path.split('/').at(-2) : path.split('/').at(-1)
-      if (options.method === 'DELETE') {
+      const id = path.split('/').at(-2)
+      assert.equal(options.method, 'POST')
+      if (path.endsWith('/delete')) {
         graph = { ...graph, collections: graph.collections.filter(collection => collection.id !== id), ideas: graph.ideas.map(idea => idea.collectionId === id ? { ...idea, collectionId: null } : idea) }
         return new Response(null, { status: 204 })
       }
@@ -69,8 +71,8 @@ test('灵感图谱：归档左栏、范围搜索、新建、移动、请求竞�
       graph = { ...graph, edges: body.status === 'rejected' ? graph.edges.filter(edge => edge.id !== id) : graph.edges.map(edge => edge.id === id ? { ...edge, status: body.status } : edge) }
       return new Response(null, { status: 204 })
     }
-    if (path.startsWith('/api/ideas/') && options.method === 'DELETE') {
-      const id = path.split('/').at(-1)
+    if (path.startsWith('/api/ideas/') && path.endsWith('/delete') && options.method === 'POST') {
+      const id = path.split('/').at(-2)
       graph = { ...graph, ideas: graph.ideas.filter(idea => idea.id !== id), edges: graph.edges.filter(edge => edge.source !== id && edge.target !== id) }
       return new Response(null, { status: 204 })
     }
